@@ -39,7 +39,7 @@ docs = ["reportlab>=4", "playwright>=1.40"]
 [project.urls]
 Homepage = "https://github.com/MRALPHA20/retrust"
 Documentation = "https://github.com/MRALPHA20/retrust/blob/main/docs/README.md"
-Demo = "https://retrust-preview.vercel.app"
+Demo = "https://retrust.vercel.app"
 Changelog = "https://github.com/MRALPHA20/retrust/blob/main/CHANGELOG.md"
 Issues = "https://github.com/MRALPHA20/retrust/issues"
 

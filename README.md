@@ -12,7 +12,7 @@ technology (OT). Give it a product, an order number or a whole purchase list. It
 reads the public security advisories and tells you what is wrong with each
 product, which firmware to order and what to ask the supplier.
 
-**[Try it in the browser](https://retrust-preview.vercel.app)** ·
+**[Try it in the browser](https://retrust.vercel.app)** ·
 [Quick start](#quick-start) ·
 [How purchase planning works](docs/purchase-planning.md) ·
 [How the score works](docs/scoring.md) ·
