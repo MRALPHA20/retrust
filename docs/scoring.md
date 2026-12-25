@@ -30,6 +30,9 @@ The blockers are:
 - a critical flaw that is likely to be attacked and has no fix;
 - a supplier on a US sanctions, export-control or FCC list.
 
+Flaws reported only in software bundled with the product are listed for review
+and do not block it.
+
 A published fix does not lift the block. The firmware that contains it has to be
 the one being bought. Built-in passwords that cannot be removed do not block a
 product, but it cannot be PREFER.
