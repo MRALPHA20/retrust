@@ -131,6 +131,27 @@ def provenance(connection):
         "SELECT source, detail, captured FROM provenance ORDER BY source")]
 
 
+def record_lists(db_path, schemes=None, screened=None):
+    """Note the certificate and screening lists in the index they are used with.
+
+    They live beside the database rather than in it, so nothing said which
+    copies a result was made with. A list that failed to download is not
+    recorded as loaded; whatever row an earlier refresh wrote still stands.
+    """
+    if not Path(db_path).exists():
+        return
+    connection = connect(db_path)
+    try:
+        loaded = {name: n for name, n in (schemes or {}).items() if isinstance(n, int)}
+        if loaded:
+            record_provenance(connection, "Certification lists", ", ".join(
+                f"{name} {n:,}" for name, n in loaded.items()))
+        if screened:
+            record_provenance(connection, "US Consolidated Screening List", f"{screened:,} names")
+    finally:
+        connection.close()
+
+
 def build(db_path, csaf_root, progress=None, kev_path=None, epss_path=None):
     """Ingest every CSAF advisory under one or several roots into a fresh index.
 
@@ -176,17 +197,19 @@ def _build_contents(connection, roots, progress):
     # the absolute path is noise in a shared report and leaks local directory
     # structure into every snapshot and JSON export. One row per root, so a
     # report can say which publishers fed the index.
+    newest = connection.execute("SELECT MAX(released) FROM advisory").fetchone()[0]
+    dated = f", newest published {newest}" if newest else ""
     if len(roots) == 1:
         record_provenance(connection, _root_label(roots[0]),
                           f"{counts['advisories']:,} advisories, "
-                          f"{counts['products']:,} products")
+                          f"{counts['products']:,} products{dated}")
     else:
         for root in roots:
             record_provenance(connection, _root_label(root),
                               f"{counts['by_root'][str(root)]:,} advisories")
         record_provenance(connection, "CSAF corpus (all sources)",
                           f"{counts['advisories']:,} advisories, "
-                          f"{counts['products']:,} products")
+                          f"{counts['products']:,} products{dated}")
     return counts
 
 
@@ -277,7 +300,7 @@ def load_epss_history(connection, paths, progress=None):
     import re
 
     wanted = {row[0] for row in connection.execute("SELECT DISTINCT cve FROM affected")}
-    loaded, days = 0, 0
+    loaded, days, newest = 0, 0, ""
     for path in sorted(paths):
         # The date lives in the filename; the header comment is not always there.
         if not (stamp := re.search(r"(\d{4}-\d{2}-\d{2})", Path(path).name)):
@@ -295,6 +318,7 @@ def load_epss_history(connection, paths, progress=None):
                     except ValueError:      # a malformed row is not a reason to stop
                         continue
         if rows:
+            newest = day
             with connection:
                 connection.executemany(
                     "INSERT INTO epss_history VALUES (?,?,?)"
@@ -306,7 +330,7 @@ def load_epss_history(connection, paths, progress=None):
 
     if days:
         record_provenance(connection, "FIRST EPSS history",
-                          f"{days:,} daily snapshots, {loaded:,} scores")
+                          f"{days:,} daily snapshots, {loaded:,} scores, newest {newest}")
     return {"days": days, "scores": loaded}
 
 
@@ -412,7 +436,9 @@ def load_exploitation(connection, kev_path=None, epss_path=None):
                 "ON CONFLICT(cve) DO UPDATE SET in_kev=excluded.in_kev,"
                 " ransomware=excluded.ransomware, kev_added=excluded.kev_added", rows)
             loaded["kev"] = len(rows)
-            record_provenance(connection, "CISA KEV", f"{len(rows):,} entries")
+            published = str(catalog.get("dateReleased") or "")[:10]
+            record_provenance(connection, "CISA KEV", f"{len(rows):,} entries"
+                              + (f", published {published}" if published else ""))
 
         if epss_path:
             # Only CVEs we actually reference, so the index stays small.
@@ -422,14 +448,20 @@ def load_exploitation(connection, kev_path=None, epss_path=None):
             # when it was absent and died with KeyError: 'cve'; filter by
             # content so both shapes load.
             with open(epss_path, newline="") as handle:
-                lines = [line for line in handle if not line.startswith("#")]
+                lines, published = [], ""
+                for line in handle:
+                    if not line.startswith("#"):
+                        lines.append(line)
+                    elif found := re.search(r"score_date:(\d{4}-\d{2}-\d{2})", line):
+                        published = found.group(1)
             rows = [(r["cve"], float(r["epss"]))
                     for r in csv.DictReader(lines) if r["cve"] in wanted]
             connection.executemany(
                 "INSERT INTO exploitation (cve, epss) VALUES (?,?) "
                 "ON CONFLICT(cve) DO UPDATE SET epss=excluded.epss", rows)
             loaded["epss"] = len(rows)
-            record_provenance(connection, "FIRST EPSS", f"{len(rows):,} scores")
+            record_provenance(connection, "FIRST EPSS", f"{len(rows):,} scores"
+                              + (f", published {published}" if published else ""))
 
     return loaded
 

@@ -27,9 +27,13 @@ $ retrust compare \
   VERIFY  ·  70.1–87.7/100 (provisional range)
   CVEs 10  ·  ROBUST not sampled  ·  WORST FLAW 0.25
 
+  Siemens SIMATIC S7-1500 (firmware 3.1.6)
+  VERIFY  ·  10.9–90.7/100 (provisional range)
+  CVEs 1235  ·  ROBUST not sampled  ·  WORST FLAW 0.75
+
   Schneider Electric Modicon M340
   VERIFY  ·  6.0–79.9/100 (provisional range)
-  CVEs 48  ·  ROBUST not sampled  ·  WORST FLAW 0.90
+  CVEs 48  ·  ROBUST not sampled  ·  WORST FLAW 0.91
 
   Rockwell Automation ControlLogix
   VERIFY  ·  5.9–92.8/100 (provisional range)
@@ -37,38 +41,33 @@ $ retrust compare \
 
   Moxa EDS-405A
   VERIFY  ·  5.9–92.8/100 (provisional range)
-  CVEs 10  ·  ROBUST not sampled  ·  WORST FLAW 0.94
-
-  Siemens SIMATIC S7-1500 (firmware 3.1.6)
-  AVOID  ·  5.6–89.4/100 (provisional range)
-  CVEs 1227  ·  ROBUST gated  ·  WORST FLAW 0.78
-  Known exploited vulnerability
+  CVEs 10  ·  ROBUST not sampled  ·  WORST FLAW 0.95
 
   Hikvision IP Camera
   AVOID  ·  no score
   ROBUST not sampled
   Named on a covered list
 
-  AVOID: 2  ·  VERIFY: 4
+  AVOID: 1  ·  VERIFY: 5
 ```
 
 ---
 
 ## Why order numbers, not CPE
 
-Measured across 28,951 product entries in the local CISA OT corpus:
+Measured across 30,435 product entries in the local CISA OT corpus:
 
 | Identifier available on the product entry | Entries | Share |
 |---|---:|---:|
-| **CPE** | 60 | **0.21%** |
-| Order number the advisory declares (`model_numbers` / `skus`) | 8,211 | 28.36% |
-| Order number ReTrust recovers from the product name | 1,364 | 4.71% |
-| **Order number, either** (what ReTrust keys on) | **9,575** | **33.07%** |
-| Vendor name | 28,947 | 99.99% |
-| Product name | 28,951 | 100.00% |
+| **CPE** | 60 | **0.20%** |
+| Order number the advisory declares (`model_numbers` / `skus`) | 8,933 | 29.35% |
+| Order number ReTrust recovers from the product name | 1,365 | 4.48% |
+| **Order number, either** (what ReTrust keys on) | **10,298** | **33.84%** |
+| Vendor name | 30,431 | 99.99% |
+| Product name | 30,435 | 100.00% |
 
-Declared order numbers occur on about 137 times as many entries as CPE in this
-corpus; recovered numbers raise that to about 160 times. This motivates the
+Declared order numbers occur on about 149 times as many entries as CPE in this
+corpus; recovered numbers raise that to about 172 times. This motivates the
 input strategy, but does not establish how other tools perform on OT equipment.
 
 `retrust eval` recomputes that whole table from your own index, so it is a
@@ -85,8 +84,8 @@ never have to take these numbers on trust.
 
 | Measurement | Result |
 |---|---|
-| Version ranges decided deterministically | **94.91%** of 28,651 |
-| ...of ranges that *can* be decided from a version string | **96.80%** |
+| Version ranges decided deterministically | **95.02%** of 30,133 |
+| ...of ranges that *can* be decided from a version string | **96.82%** |
 | Source-advisory recovery precision (n = 4,000) | **99.85%** |
 | Source-advisory recovery recall (n = 4,000) | **99.70%** |
 | Hand-written buyer-query set (misspellings, shorthand, wrong-field entries) | **20/21** |
@@ -164,7 +163,7 @@ the same as `python3 -m retrust.cli <command>`.
 somewhere specific, or if you are scripting a build:
 
 ```bash
-# 1. CISA's OT advisories in CSAF format (~148 MB, 3,937 advisories)
+# 1. CISA's OT advisories in CSAF format (~148 MB, 4,066 advisories)
 git clone -c core.autocrlf=false --depth 1 --filter=blob:none --no-checkout \
   https://github.com/cisagov/CSAF.git data/CSAF
 cd data/CSAF && git sparse-checkout set --cone csaf_files/OT && git checkout && cd ../..
@@ -194,48 +193,48 @@ retrust serve                  # http://127.0.0.1:8765
 
 Search, score, compare, alternatives and vendor profiles as pages, rendered by
 the same function that writes the report, so the browser and the printed PDF
-cannot drift into showing one assessment two ways. A scored product links
-onward -- its vendor's profile, its family's alternatives, a comparison started
-with it -- so the next question is a click rather than a form refilled.
+cannot drift into showing one assessment two ways. The menu has four pages:
+**Check a product**, **Compare products**, **Plan a purchase** and **How it
+works**. Everything about one product sits on that product's page, behind the
+tabs **Result**, **Alternatives**, **Supplier questions** and **Past
+notices**. The tabs keep the firmware and site answers you gave.
 
-**Start with what you know.** The assessment form asks for product identity
-and optional firmware first. Expand **Use vendor and model instead** if you
-do not have an order number. **Site details and fixes (optional)** holds the
-questions for your technical team; leaving them unknown keeps a conservative
-first assessment. Results show the verdict and any supplier-verification
-requirement before editing or download controls. **What this score covers**
+**Start with what you know.** Search for the product and open it. **Your site**,
+on the result page, asks for the firmware version and the network exposure. The
+fold under them holds the other questions that can change the score, and its
+title counts the ones still unanswered; leaving them unknown keeps a conservative
+first assessment. If the search does not find the product, enter an order number
+by hand, or expand **Use vendor and model instead**. The verdict and any
+supplier-verification requirement come first. **What this score covers**
 separates scored device-vendor findings from bundled-software issues that still
-need supplier review. Evidence completeness is explained under **What evidence
-was checked?**; it is not a percentage chance that the equipment is secure.
+need supplier review. **How this score was worked out** holds the inputs, the
+evidence for each part and **What evidence was checked?**; evidence completeness
+is not a percentage chance that the equipment is secure.
 
-**Compare and retain a shortlist.** Each browser candidate accepts an order
-number, or a vendor and model, plus optional firmware. Exact order-number
-searches retain that identifier through assessment and comparison. Download
-the complete comparison as HTML, JSON or CSV. All three formats retain the
-original inputs; HTML and JSON also include source provenance and weights.
+**Compare and retain a shortlist.** Each product on the comparison page accepts
+an order number, or a vendor and model, plus optional firmware. Exact
+order-number searches retain that identifier through assessment and comparison.
+Download the complete comparison as HTML, CSV or JSON. All three formats retain
+the original inputs; HTML and JSON also include source provenance and weights.
 The JSON can be kept for a later `retrust diff`. Downloads assess against the
 current local index, so retain the downloaded file as the decision record.
-If only some candidates have firmware specified, a warning prompts you to
+If only some products have firmware specified, a warning prompts you to
 make their scope comparable.
-Each candidate also keeps its own assessment type, network exposure,
-operational consequence, verified reachability and fix status through the
-assessment-to-comparison link, editing and all three downloads. Expand that
-candidate's **Site details and fixes** to review or change these answers.
+Each product also keeps its own network exposure, operational consequence,
+verified reachability and fix status through the assessment-to-comparison link,
+editing and all three downloads.
 
-**Use the supporting pages without learning the terminal.** Vendor profiles,
-advisory history, alternatives, supplier questions, response priority and past
-exploitation estimates explain their purpose and offer example lookups. Enter
-the manufacturer and model shown on your quotation, or use Explore to find the
-exact name. On a result page, expand **Change product** to revise the lookup.
-The timeline accepts a manufacturer alone for its full history.
-
-Supplier questions appear as numbered requests. Expand **Why ask this?** for
+**Supplier questions** appear as numbered requests. Expand **Why ask this?** for
 the evidence, or use **Open text to copy** to paste the complete text into an
-email or quotation request. ReTrust does not send messages. Response priorities
-display their assumed access, automation and impact settings; agree those with
-your technical and operations teams before using the suggested timing. Related
-products require an engineer's suitability check. **Data & methodology** includes
-**Which page should I use?**, verdict definitions and a glossary.
+email or quotation request. ReTrust does not send messages. Alternatives
+require an engineer's suitability check. **Past notices** also links to the
+manufacturer's full history, its supplier checks and its certificates.
+
+**How it works** explains the verdicts, the score, the terms and the data. Its
+**For security teams** list opens response priority, the past exploitation
+estimate and the vendor profile. Response priorities display their assumed
+access, automation and impact settings; agree those with your technical and
+operations teams before using the suggested timing.
 
 **It is deliberately small and deliberately local.** One standard-library HTTP
 server, no dependencies, and the security posture is the point rather than an
@@ -298,9 +297,9 @@ not be able to put `=HYPERLINK(...)` in front of a buyer.
 ```text
 $ retrust shell
   ReTrust  /  interactive session
-  Evidence before commitment.
+  Check industrial equipment before you buy it.
   ────────────────────────────────────────────────────────────────────────────
-  HOLDS  3,937 advisories, 28,951 product entries, 814 vendors
+  HOLDS  4,066 advisories, 30,435 product entries, 850 vendors
 
   CHOOSE A COMMAND ───────────────────────────────────────────────────────────
   search         Search the corpus
@@ -346,7 +345,7 @@ action. Ctrl-C returns from an action to the menu; at the menu it exits.
 
 ## Find what you are looking for
 
-The corpus names 28,951 product entries under 814 vendor spellings, and scoring
+The corpus names 30,435 product entries under 850 vendor spellings, and scoring
 needs the spelling the advisory used. `retrust search` is how you get it.
 
 ```
@@ -356,12 +355,12 @@ $ retrust search S7-1500
 
   Siemens / S7-1500 (when HTTPS active)
     prefix        --                      1 advisory
-  Siemens / SIMATIC S7-1500 Software Controller
-    tokens        --                      20 advisories
-  Siemens / SIMATIC S7-1500 CPU family (incl. related ET200 CPUs and SI...
-    tokens        --                      19 advisories
   Siemens / SIMATIC S7-1500 CPU 1518-4 PN/DP MFP (6ES7518-4AX00-1AB0)
-    tokens        6ES7518-4AX00-1AB0      16 advisories
+    tokens        6ES7518-4AX00-1AB0      21 advisories
+  Siemens / SIMATIC S7-1500 CPU 1518F-4 PN/DP MFP (6ES7518-4FX00-1AB0)
+    tokens        6ES7518-4FX00-1AB0      21 advisories
+  Siemens / SIPLUS S7-1500 CPU 1518-4 PN/DP MFP (6AG1518-4AX00-4AC0)
+    tokens        6AG1518-4AX00-4AC0      21 advisories
 ```
 
 Every hit says which test matched it: `exact`, `prefix`, `tokens` (every word of
@@ -404,11 +403,11 @@ VENDOR DOSSIER   Moxa
   vendor key "moxa" -- 2 spellings in the corpus
 
 WHAT THE INDEX HOLDS
-  advisories                                  51
-  product entries                            152
-  distinct CVEs                              151
+  advisories                                  52
+  product entries                            153
+  distinct CVEs                              153
   first advisory                      2013-05-08
-  most recent advisory                2024-09-24
+  most recent advisory                2026-10-20
   CVEs listed in CISA KEV                      0
   highest CVSS                              10.0
   median CVSS                                7.6
@@ -419,7 +418,7 @@ WHAT THE INDEX HOLDS
 
 REMEDIATION   (advisories by the best remedy they offer)
   a vendor fix                                 7
-  mitigation or workaround only               44
+  mitigation or workaround only               45
 ```
 
 It also lists every spelling of the vendor's name in the corpus (any of them
@@ -482,6 +481,7 @@ retrust snapshot --restore retrust-snapshot.zip
 | `lev` | has this probably been exploited already? (NIST CSWP 41) |
 | `score` | assess one product |
 | `compare` | rank candidates for one decision |
+| `plan FILE` | plan a purchase: the firmware to order for each product, and the flaws they share |
 | `batch FILE` | score a bill of materials or a CycloneDX SBOM, with a CI exit code |
 | `vex` | write the assessment as a CycloneDX VEX document: SBOM in, VEX out |
 | `cve CVE-...` | one CVE, everything the index knows about it |
@@ -567,7 +567,7 @@ better advisory record.
 $ retrust alternatives --vendor Siemens --product "SIMATIC S7-1500" --version 3.1.6
 
 ALTERNATIVES TO  Siemens SIMATIC S7-1500 (firmware 3.1.6)
-  AVOID  5.6   Known exploited vulnerability
+  VERIFY  10.9–90.7
 
 ReTrust does not know whether any of these will do the same job. It holds
 advisory history, not specifications: no I/O counts, no form factors, no
@@ -582,14 +582,14 @@ would buy.
 VERIFY candidates need technical checks; their ranges are provisional, not recommendations or proof that they are safer.
 
 CANDIDATE                                     VERDICT      SCORE  CVES  SHARED NAME
-Siemens SIMATIC ET 200S IM 151-8 PN/DP CPU (  VERIFY       46.9-95.7    12  SIMATIC
-Siemens SIMATIC ET 200S IM 151-8F PN/DP CPU   VERIFY       46.9-95.7    12  SIMATIC
-Siemens SIMATIC ET 200pro IM 154-8 PN/DP CPU  VERIFY       46.9-95.7    12  SIMATIC
-Siemens SIMATIC ET 200pro IM 154-8F PN/DP CP  VERIFY       46.9-95.7    12  SIMATIC
-Siemens SIMATIC ET 200pro IM 154-8FX PN/DP C  VERIFY       46.9-95.7    12  SIMATIC
-Siemens SIMATIC S7-300 CPU 314C-2 PN/DP (6ES  VERIFY       46.9-95.7    12  SIMATIC
-Siemens SIMATIC S7-300 CPU 315-2 PN/DP (6ES7  VERIFY       46.9-95.7    12  SIMATIC
-Siemens SIMATIC S7-300 CPU 315F-2 PN/DP (6ES  VERIFY       46.9-95.7    12  SIMATIC
+Siemens SIMATIC ET 200S IM 151-8 PN/DP CPU (  VERIFY       27.2–95.7    12  SIMATIC
+Siemens SIMATIC ET 200S IM 151-8F PN/DP CPU   VERIFY       27.2–95.7    12  SIMATIC
+Siemens SIMATIC ET 200pro IM 154-8 PN/DP CPU  VERIFY       27.2–95.7    12  SIMATIC
+Siemens SIMATIC ET 200pro IM 154-8F PN/DP CP  VERIFY       27.2–95.7    12  SIMATIC
+Siemens SIMATIC ET 200pro IM 154-8FX PN/DP C  VERIFY       27.2–95.7    12  SIMATIC
+Siemens SIMATIC S7-300 CPU 314C-2 PN/DP (6ES  VERIFY       27.2–95.7    12  SIMATIC
+Siemens SIMATIC S7-300 CPU 315-2 PN/DP (6ES7  VERIFY       27.2–95.7    12  SIMATIC
+Siemens SIMATIC S7-300 CPU 315F-2 PN/DP (6ES  VERIFY       27.2–95.7    12  SIMATIC
 ```
 
 **A product ReTrust could not assess is never suggested.** This is the inversion
@@ -669,21 +669,21 @@ retrust lev --vendor "Schneider Electric" --product "Modicon M340"
 
 ```
   CVEs estimated                         48
-  expected already exploited           20.1   (sum of the probabilities)
+  expected already exploited           20.8   (sum of the probabilities)
   listed in CISA KEV                      0   (observed, not estimated)
 
 CVE                   LEV  EPSS NOW   PEAK  KEV SAMPLES  FIRST SCORED
-CVE-2018-7846       1.000     0.296  0.441    -      68  2021-04-14
-CVE-2015-7937       0.977     0.074  0.163    -      58  2022-02-08
-CVE-2018-7842       0.976     0.350  0.372    -      68  2021-04-14
+CVE-2018-7846       1.000     0.296  0.441    -      70  2021-04-14
+CVE-2018-7842       0.990     0.353  0.372    -      70  2021-04-14
+CVE-2015-7937       0.980     0.073  0.163    -      60  2022-02-08
 ```
 
 That gap is the whole point. This product has **nothing in KEV**, yet the
-expectation says 20.1 of its 48 estimated CVEs have probably been exploited
-already. CVE-2015-7937 scores an EPSS of 0.074 today, which no threshold
+expectation says 20.8 of its 48 estimated CVEs have probably been exploited
+already. CVE-2015-7937 scores an EPSS of 0.073 today, which no threshold
 would catch. It has been sitting at roughly that score every month since
 2022, and a flaw that is 7% likely every month for years on end is very
-likely by now: LEV puts it at 0.977.
+likely by now: LEV puts it at 0.980.
 
 **`--update` fetches about 107 MB**, one EPSS snapshot per thirty days back to
 2021-04-14, when FIRST published the first scores. Thirty days is not a tuning
@@ -704,25 +704,25 @@ Historical backtests from earlier models do not validate this revision.
 `retrust lev --audit`:
 
 ```
-  median LEV                       0.172
-  share reaching 0.1                57.4%
+  median LEV                       0.156
+  share reaching 0.1                55.6%
 
 BY HOW LONG EPSS HAS SCORED THEM
   band                      CVEs   median   >= 0.1
-  under a year             1,282    0.009     2.4%
-  one to three years       3,363    0.027    12.8%
-  three years or more      7,400    0.316    87.2%
+  under a year             1,786    0.010     2.2%
+  one to three years       3,411    0.031    13.5%
+  three years or more      7,617    0.332    86.9%
 
 AGAINST KEV   (the paper's own check: LEV should score KEV high)
-  median LEV, in KEV       1.000   (114 CVEs)
-  median LEV, not in KEV   0.168
+  median LEV, in KEV       1.000   (125 CVEs)
+  median LEV, not in KEV   0.153
 ```
 
 Two things fall out, and the tool prints both rather than only the flattering
-one. **LEV works**: CVEs in KEV have a median LEV of 1.000 against 0.168 for the
+one. **LEV works**: CVEs in KEV have a median LEV of 1.000 against 0.153 for the
 rest, a 6× separation, which is the paper's own validation and means LEV is not
-merely measuring age. **But it is cumulative**, so exposure dominates: 2.4% of
-CVEs under a year old clear 0.1, against 87.2% of those over three. A high LEV on
+merely measuring age. **But it is cumulative**, so exposure dominates: 2.2% of
+CVEs under a year old clear 0.1, against 86.9% of those over three. A high LEV on
 an old CVE is the expected case, not a finding.
 
 That is why a per-product count is printed with the corpus base rate beside it.
@@ -733,7 +733,7 @@ these (10%) ... fewer than usual". A count nobody can compare is not a finding.
 Three rules taken from the paper itself:
 
 - **The expected count is an expectation over a set**, not a claim about any one
-  CVE. "20.1 of these 48" does not name which.
+  CVE. "20.8 of these 48" does not name which.
 - **LEV never overrides KEV.** The composite probability takes the highest of
   KEV, LEV and current EPSS rather than averaging them: KEV is an observation
   and LEV is a model, and an average would let the model talk down something
@@ -752,6 +752,7 @@ a candidate list, with `supplier` as the vendor and `mpn` as the order number
 
 ```bash
 retrust batch candidates.csv --json results.json --csv results.csv --html review.html
+retrust plan examples/plant.csv --clauses --html plan.html   # the whole purchase
 retrust batch system-bom.json                  # a CycloneDX SBOM, as exported
 ```
 
@@ -761,12 +762,20 @@ Scoring 8 candidate(s) from examples/candidates.csv ...
   CANDIDATE COMPARISON ───────────────────────────────────────────────────────
 
   Siemens SIMATIC IPC477E Pro
-  VERIFY  ·  72.2–99.2/100 (provisional range)
+  VERIFY  ·  72.0–99.2/100 (provisional range)
   CVEs 14
 
+  Johnson Controls iSTAR Ultra G2
+  VERIFY  ·  43.7–79.9/100 (provisional range)
+  CVEs 8
+
   Siemens SIMATIC S7-1500 CPU 1518-4 PN/DP MFP (6ES7518-4AX00-1AB0)
-  VERIFY  ·  18.3–94.7/100 (provisional range)
-  CVEs 1121
+  VERIFY  ·  12.3–92.6/100 (provisional range)
+  CVEs 1249
+
+  Siemens SIMATIC S7-1500 (firmware 3.1.6)
+  VERIFY  ·  10.9–90.7/100 (provisional range)
+  CVEs 1235
 
   Schneider Electric Modicon M340
   VERIFY  ·  6.0–79.9/100 (provisional range)
@@ -780,20 +789,11 @@ Scoring 8 candidate(s) from examples/candidates.csv ...
   VERIFY  ·  5.9–92.8/100 (provisional range)
   CVEs 10
 
-  Johnson Controls iSTAR Ultra G2
-  VERIFY  ·  5.5–79.9/100 (provisional range)
-  CVEs 8
-
-  Siemens SIMATIC S7-1500 (firmware 3.1.6)
-  AVOID  ·  5.6–89.4/100 (provisional range)
-  CVEs 1227
-  Known exploited vulnerability
-
   Hikvision IP Camera
   AVOID  ·  no score
   Named on a covered list
 
-  AVOID: 2  ·  VERIFY: 6
+  AVOID: 1  ·  VERIFY: 7
 
   exit 1: a candidate is disqualified
 ```
@@ -848,8 +848,8 @@ of them:
   "generated_by": "retrust",
   "schema": 3,
   "weights":    { "exposure": 0.6, "patchability": 0.2, "vendor_practice": 0.15, "certification": 0.05 },
-  "provenance": [ { "source": "CISA KEV", "detail": "1,748 entries",
-                    "captured": "2026-10-20" } ],
+  "provenance": [ { "source": "CISA KEV", "detail": "1,867 entries, published 2026-12-23",
+                    "captured": "2026-12-24" } ],
   "results": [ { "product": "Moxa EDS-405A", "verdict": "VERIFY",
                  "score": 5.9, "score_min": 5.9, "score_max": 92.8,
                  "provisional": true, "assertions": [], "gates": [], ... } ]
@@ -912,7 +912,7 @@ already going to hear about.
 | Vendor practice | 0.15 | whether the vendor runs its own CSAF feed, and advisory completeness |
 | Certification | 0.05 | IEC 62443 (ISASecure) and Common Criteria certificates |
 
-**Exposure in RT8 follows the ReTrust-OT V1 proposal, with a service-life
+**Exposure in RT9 follows the ReTrust-OT V1 proposal, with a service-life
 threat floor and a severity factor:**
 
 ```
@@ -926,12 +926,12 @@ S = E^0.60 × P^0.20 × V^0.15 × C^0.05
 
 The assessment form uses professional terms for deployment context, attack
 reachability, exploitation prerequisites, operational impact and firmware status.
-After editing, select **Update assessment** to recalculate. The result shows
+After editing, select **Update result** to recalculate. The result shows
 the applied A, H and U factors, risk index R and exposure safety E. It explains
 when verified blocking, zero impact, a risk ceiling, or a policy cap keeps a
 score unchanged.
 
-The deployment formula check recalculates every indexed product in five input
+The deployment formula check recalculates every indexed product in six input
 scenarios. A numerical mismatch blocks deployment; /formula-check.json records
 its source build, input fingerprint and product counts.
 
@@ -960,15 +960,25 @@ remote one. An explicit `--prerequisites satisfiable` -- an attacker can meet
 what the weakness requires -- does cover local and physical access, so it
 settles any vector.
 
-**Network topology is recorded context only and never moves the score.** Select
-isolated, OT-only, IT–OT, remote vendor access, direct Internet, or unknown: the
-answer is kept with the assessment and shown in the record, and isolated, IT–OT
-and direct Internet all produce an identical range. Topology is not a discount,
+**Network topology is never a discount, and a route in from outside counts
+against the product (RT9).** Select isolated, OT-only, IT–OT, remote vendor
+access, direct Internet, or unknown. With direct Internet, the service-life
+floor on T rises from 0.50 to 0.90 for a flaw that needs no login or user action
+and from 0.30 to 0.60 for any other flaw whose CVSS attack vector is Network.
+Adjacent, local and physical flaws need more than a route and keep their floor.
+The score is also capped below PREFER, whatever the record says, because a flaw
+nobody has published yet would be reachable by anyone, and held at AVOID while a
+flaw of CVSS 9.0 or more that needs no login or user action is open on it,
+however small the declared consequence. Vendor remote access raises the two floors
+to 0.70 and 0.45, and an IT–OT connection to 0.60 and 0.40, with no cap: somebody
+stands between the outside and the equipment. Isolated or OT-only is
+kept with the assessment as context and gives an identical range. Isolation earns no credit,
 because an isolated PLC can still be reachable from a compromised OT
 workstation; reachability comes from each weakness's own attack vector and the
 conditions it demands, narrowed only by what the operator has verified. An
-unanswered topology question is still raised for verification, since the network
-owner is who the reachability question goes to. The website displays these
+unanswered topology question is an unknown like any other: the low end of the
+range assumes direct Internet, the high end no route in, and the question is raised
+for verification, since the network owner is who the reachability question goes to. The website displays these
 questions in the main assessment and comparison forms. ReTrust does not scan or
 independently verify the plant network.
 
@@ -1018,7 +1028,7 @@ exposure remains in the range rather than disappearing. A measured
 certification participates directly.
 Existing hard gates and the cap below PREFER for unfixable hardcoded credentials
 still apply. Bands are PREFER ≥80, CONDITIONAL 60–79.9, AVOID <60, read from the score as displayed
-to one decimal (scoring version RT8).
+to one decimal (scoring version RT9).
 These proposal-specific weights and consequence values require validation;
 they are not a NIST standard or a measured procurement accuracy guarantee.
 
@@ -1064,7 +1074,7 @@ itself. An explicit `--fail-on` wins identically in both modes.
 | Input | Choices | Effect |
 |---|---|---|
 | `--assessment-type` | `purchase`, `installed` | Records the review context |
-| `--network-exposure` | `isolated`, `ot_only`, `it_ot`, `remote_vendor`, `internet_ot` | Recorded context only; never moves the score, and unknown still requires verification |
+| `--network-exposure` | `isolated`, `ot_only`, `it_ot`, `remote_vendor`, `internet_ot` | `internet_ot`, `remote_vendor` and `it_ot` lower the score, in that order, and `internet_ot` rules out PREFER; the others are context. Unknown still requires verification |
 | `--interface` | `exposed`, `blocked`, `unknown` | `blocked` is a verified block for any vector; `exposed` settles only an AV:N or AV:A flaw, otherwise a range |
 | `--prerequisites` | `satisfiable`, `unsatisfiable`, `unknown` | Checks conditions recorded by each CVSS vector; `satisfiable` also affirms local or physical access |
 | `--consequence` | `safety`, `control`, `recoverable`, `minor`, `negligible` | Credible OT harm; unknown produces a range |
@@ -1080,7 +1090,13 @@ JSON schema 3 includes `score_min`, `score_max`, `exposure_min`, `exposure_max`,
 `provisional`, `verification`, and full per-unit factors under `paths` in detail
 exports. CSV retains the ranges and verification actions. `--fail-on unassessed`
 returns exit 2 for VERIFY, so a pipeline can reject incomplete assessments.
-Scoring vectors begin `RT8`. Results from earlier versions must be reassessed.
+Scoring vectors begin `RT9`. Results from earlier versions must be reassessed.
+RT9 changes two things. Patch availability and vendor practice are measured on the
+product's whole advisory record, and only exposure reads the firmware in hand:
+measured on the flaws still in scope, an upgrade that removed three of four flaws
+scored 86.3 -> 37.4, because what is left on the newest release is what nothing
+fixes yet. And a direct Internet connection, vendor remote access or an IT–OT link now counts
+against the product, where RT8 scored it exactly like an isolated network.
 RT8 scores a named firmware that lies outside every published affected range at
 exposure 100, with the patch and vendor pillars measured on the product's
 advisory record, where RT7 gave it the evidence-free full range and headlined
@@ -1221,17 +1237,17 @@ retrust verify
 
 ```
 CONTENT   does each file still match the digest shipped beside it?
-  verified                        3,937
+  verified                        4,066
   failed                              0
   no digest shipped                   0
 
 ORIGIN    who signed it?
   signature verified                  0
   signature failed                    0
-  not established                 3,937
+  not established                 4,066
 
   signed by:
-    144A ED0A 57BE 7D4A E835 D9D8 CAC5 AC4F 7416 4B17   438 sampled
+    144A ED0A 57BE 7D4A E835 D9D8 CAC5 AC4F 7416 4B17   407 sampled
 ```
 
 **The digest and the file came from the same clone**, so it catches corruption
@@ -1239,7 +1255,7 @@ and tampering after download and nothing else. A substituted repository would
 carry a matching digest. Only the signature survives a hostile mirror, and the
 report says so rather than rolling both into one reassuring number.
 
-**One key signed all 3,937 advisories**, which is the expected shape; more than
+**One key signed all 3,937 advisories** in the October 2026 copy, which is the expected shape; more than
 one is what a partially substituted mirror looks like, and gets flagged.
 
 **Fetching the key follows the standard, not a keyserver.** CSAF says a
@@ -1308,6 +1324,7 @@ retrust/
   config.py        editable weights and band thresholds
   sensitivity.py   how much the verdict depends on the weights
   snapshot.py      portable, checksummed data bundles
+  plan.py          firmware targets and shared flaws across a purchase list
   batch.py         bulk scoring, the shared JSON/CSV schema, CI exit codes
   screenshot.py    headless-Chrome report capture
   backtest.py      does the score predict later disclosure?
@@ -1317,7 +1334,7 @@ retrust/
 
 ## Reproducibility
 
-Current CLI and web results record the RT8 model and a source-code fingerprint.
+Current CLI and web results record the RT9 model and a source-code fingerprint.
 Their data token hashes the complete database plus the certification and screening
 lists; it is distinct from the older count/date provenance token. JSON and CSV
 retain these identifiers, and comparisons warn when the model or tool build differs.
@@ -1330,18 +1347,18 @@ own 1 MiB expanded limit and also counts against the 500 MiB archive budget.
 
 ## Does the score predict anything?
 
-The fresh 20 October 2026 backtest uses a 2022-01-01 cutoff and 100 seeded
+The 24 December 2026 backtest uses a 2022-01-01 cutoff and 1,000 seeded
 permutations. It does not validate prediction of real-world compromise.
 
 | Diagnostic | Products | Spearman rho |
 |---|---:|---:|
-| Score versus later CVE disclosure | 5,848 | +0.484 |
-| Within vendor (19 vendors) | 3,796 | +0.340 |
-| Within vendor, excluding Siemens | See raw results | +0.110 |
+| Score versus later CVE disclosure | 5,848 | +0.101 |
+| Within vendor (21 vendors) | 3,822 | +0.120 |
+| Within vendor, excluding Siemens | See raw results | -0.242 |
 
-Pooled and within-vendor permutation p-values are 0.010 at 100 shuffles. The
-weakening positive association is consistent with disclosure/exposure effects,
-but does not prove a causal explanation. Only two products across two vendors
+Pooled and within-vendor permutation p-values are 0.001. Both associations are
+weak, and the direction differs between vendors (13 negative, 8 positive), so
+this is no evidence that the score predicts later disclosure. Only two products across two vendors
 qualify for the later-KEV outcome. That is too sparse for an
 exploitation-rate claim.
 
@@ -1350,7 +1367,7 @@ other dates; earlier sweep figures are not current release measurements.
 See [benchmark methods and raw evidence](benchmark-report.md).
 
 ```sh
-retrust backtest --cutoff 2022-01-01 --permutations 100 --json results.json
+retrust backtest --cutoff 2022-01-01 --permutations 1000 --json results.json
 ```
 
 ## Extending it
@@ -1379,7 +1396,7 @@ smallest complete example to copy.
 - Country-of-origin screening is not implemented. No authoritative public
   product-level source exists, and corporate domicile is a weak proxy that would
   need labelling as such.
-- Vendor normalisation covers the common cases; the long tail of 814 vendor
+- Vendor normalisation covers the common cases; the long tail of 850 vendor
   spellings will need community contributions.
 - Firmware binary analysis is out of scope by design. ReTrust is the decision
   layer above tools like EMBA and FACT, not a replacement for them.

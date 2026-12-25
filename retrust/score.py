@@ -48,7 +48,7 @@ VERDICT_RANK = {"PREFER": 0, "CONDITIONAL": 1, "VERIFY": 2,
 
 # Bumped when a change to the maths would move a score, so an old vector is
 # never silently re-read under new rules.
-SCORING_VERSION = "RT8"
+SCORING_VERSION = "RT9"
 
 
 def vector(assessment_type="purchase", version=None, network_exposure=None,
@@ -135,6 +135,9 @@ class Assessment:
     worst_risk: float | None = None
     score_min: float | None = None
     score_max: float | None = None
+    # The most this product could score whatever the weights, when something no
+    # weighting can answer for holds it down. Sensitivity applies the same cap.
+    score_cap: float | None = None
     exposure_min: float | None = None
     exposure_max: float | None = None
     provisional: bool = False
@@ -457,10 +460,15 @@ def _network_exposure(value):
     if value not in NETWORK_EXPOSURES:
         raise ValueError(f"network exposure must be one of {', '.join(NETWORK_EXPOSURES)}")
     label, _, description = NETWORK_EXPOSURES[value]
-    result = 50.0  # Context only; topology is not a reachability discount.
+    result = 50.0  # Not a pillar; topology is never a reachability discount.
+    effect = ("Raises the threat floor of every network-reachable flaw and rules out PREFER."
+              if value == exposure_model.INTERNET else
+              "Raises the threat floor of every network-reachable flaw."
+              if value in exposure_model.ROUTE_FLOORS else
+              "Context only: actual reachability determines A.")
     return Pillar("Network exposure", result, 1.0,
                   [f"Operator-reported: {label}. {description}",
-                   "Context only: actual reachability determines A. ReTrust does not inspect the plant network."], scored=False)
+                   f"{effect} ReTrust does not inspect the plant network."], scored=False)
 
 
 def narrows(network_exposure=None, consequence=None, interface="unknown",
@@ -624,6 +632,10 @@ def _cautions(third_party):
     return cautions
 
 
+def _flaws(count):
+    return f"{count} known flaw{'' if count == 1 else 's'}"
+
+
 def check_gates(findings, screening_gates=(), assessment_type="purchase", remediation="unknown"):
     """Facts that end the assessment regardless of everything else.
 
@@ -645,8 +657,9 @@ def check_gates(findings, screening_gates=(), assessment_type="purchase", remedi
     if unpatched_kev:
         gates.append({
             "gate": "Known exploited vulnerability",
-            "detail": f"{len(unpatched_kev)} CVE(s) have confirmed exploitation and are still affected or unresolved for this firmware: "
-                      + ", ".join(sorted(unpatched_kev)[:5]),
+            "detail": f"{_flaws(len(unpatched_kev))} used in real attacks and not shown to be fixed in this firmware: "
+                      + ", ".join(sorted(unpatched_kev)[:5])
+                      + (f" and {len(unpatched_kev) - 5} more" if len(unpatched_kev) > 5 else ""),
             "source": "CISA Known Exploited Vulnerabilities catalogue",
         })
 
@@ -654,7 +667,9 @@ def check_gates(findings, screening_gates=(), assessment_type="purchase", remedi
     if ransomware:
         gates.append({
             "gate": "Ransomware-linked vulnerability",
-            "detail": f"{len(ransomware)} CVE(s) tied to known ransomware campaigns",
+            "detail": f"{_flaws(len(ransomware))} used in ransomware attacks: "
+                      + ", ".join(sorted(ransomware)[:5])
+                      + (f" and {len(ransomware) - 5} more" if len(ransomware) > 5 else ""),
             "source": "CISA KEV ransomware flag",
         })
 
@@ -669,8 +684,8 @@ def check_gates(findings, screening_gates=(), assessment_type="purchase", remedi
     if unfixable:
         gates.append({
             "gate": "Critical vulnerability with no available fix",
-            "detail": f"{len({f.cve for f in unfixable})} CVE(s) rated 9.0+ with high exploitation "
-                      f"likelihood and no vendor remedy: "
+            "detail": f"{_flaws(len({f.cve for f in unfixable}))} rated 9.0 or higher, likely to be attacked, "
+                      f"with no fix from the manufacturer: "
                       + ", ".join(sorted({f.cve for f in unfixable})[:5]),
             "source": "CSAF remediation status, CVSS and FIRST EPSS",
         })
@@ -686,11 +701,11 @@ def blocked(product_label, gates, unresolved_reason=""):
     CISA's data must still be stopped -- otherwise the gate only protects you
     against vendors you were already going to hear about.
     """
-    notes = ["Screening decided this outright; no score was computed."]
+    notes = ["The maker's name decided this, so no score was worked out."]
     if unresolved_reason:
         notes.append(
-            f"The product itself was not found in the advisory corpus "
-            f"({unresolved_reason}), but that does not change the gate.")
+            f"The product itself was not found in the security notices "
+            f"({unresolved_reason}). That does not lift the block.")
     return Assessment(product=product_label, verdict="AVOID", score=None,
                       gates=list(gates), notes=notes)
 
@@ -801,22 +816,43 @@ def assess(product_label, findings, advisories=(), weights=None,
     # M: 93.1 with firmware unknown, 4.9 on 6.2 and later). Exposure is 100,
     # since no recorded flaw applies, and the patch and vendor pillars still
     # measure the product's own advisory record.
+    #
+    # RT9: which flaws apply depends on the firmware; how the vendor handles
+    # flaws does not. The patch and vendor pillars therefore read the product's
+    # whole advisory record, and only exposure reads the firmware in hand.
+    # Measured on the flaws still in scope, patch availability collapsed on the
+    # newest release -- what is left there is what nothing fixes yet -- so an
+    # upgrade that removed three of four flaws scored 86.3 -> 37.4.
+    whole_record = findings
     cleared = [f for f in findings if getattr(f, "outside_range", False)]
     findings = [f for f in findings if not getattr(f, "outside_range", False)]
-    if findings:
-        cleared = []
     first = [f for f in findings if not f.third_party]
     third = [f for f in findings if f.third_party]
-    base = first if first else findings
+    first_party_record = [f for f in whole_record if not f.third_party]
+    # The same product must not change which set it is measured on because a
+    # firmware removed its last first-party flaw. Falling back to the bundle at
+    # that point scored the better firmware 55.8 points lower. The bundle stays
+    # open as a question, so the verdict cannot pass VERIFY.
+    bundle_open = bool(not first and third and first_party_record)
+    if bundle_open:
+        cleared = [f for f in cleared if not f.third_party]
+    elif findings:
+        cleared = []
+    base = [] if bundle_open else first or findings
     undecided = [f for f in base if not f.decided]
 
     if cleared:
         exposure = exposure_model.Exposure(
             100.0, 100.0, 1.0,
-            missing=[] if network_exposure else [exposure_model.NETWORK_QUESTION],
+            missing=([] if network_exposure else [exposure_model.NETWORK_QUESTION])
+            + ([f"Ask the vendor whether the {len({f.cve for f in third})} CVE(s) still"
+                " open in third-party components can be reached on this device"]
+               if bundle_open else []),
             evidence=[f"The selected firmware is outside the published affected range"
-                      f" of all {len({f.cve for f in cleared})} CVE(s) recorded for this"
-                      " product, so none applies and exposure is 100",
+                      f" of all {len({f.cve for f in cleared})} "
+                      + ("CVE(s) from the vendor's own advisories" if bundle_open
+                         else "CVE(s) recorded for this product")
+                      + ", so none applies and exposure is 100",
                       "A flaw no advisory records is not ruled out; this is the best"
                       " the published evidence can say",
                       f"Network context: {network_exposure or 'Unknown'}; topology alone"
@@ -824,7 +860,7 @@ def assess(product_label, findings, advisories=(), weights=None,
     else:
         exposure = exposure_model.analyse(base, consequence, interface, assessment_type,
                                          remediation, network_exposure, prerequisites)
-    record = base or [f for f in cleared if not f.third_party] or cleared
+    record = first_party_record or whole_record
     measured = []
     all_pillars = []
     for spec in PILLARS:
@@ -886,7 +922,7 @@ def assess(product_label, findings, advisories=(), weights=None,
             return Assessment(
                 product=product_label, verdict="AVOID", score=None,
                 pillars=pillars, gates=gates, cautions=cautions,
-                notes=["Screening gates still apply without a score."],
+                notes=["The block applies even without a score."],
                 **counts, **declared)
         notes = ["No pillar had measurable risk evidence, so the score is the"
                  " full provisional range and its low end is the headline."
@@ -928,11 +964,49 @@ def assess(product_label, findings, advisories=(), weights=None,
             + " for the life of the asset, so no weighting can make this"
             " product preferred.")
 
-    if unmitigable:
+    # Where the equipment sits can disqualify it, though never qualify it.
+    # `low_cap` holds the headline, `high_cap` the optimistic end.
+    on_internet = network_exposure == exposure_model.INTERNET
+    low_cap = high_cap = prefer_threshold - 0.1 if unmitigable or on_internet else None
+    if network_exposure is None:
+        # Unanswered, so the low end is the worst answer and the high end is not.
+        low_cap = prefer_threshold - 0.1
+        if exposure_model.internet_critical(exposure.paths)[0]:
+            low_cap = (bands or BANDS)[1][0] - 0.1
+    if on_internet:
+        # A flaw nobody has published yet is reachable by everyone too, so no
+        # product is a preferred purchase for that position: 7 in 10 of the
+        # CISA advisories indexed here ask that the equipment not be reachable
+        # from the Internet. A buyer can remove the condition, so by itself it
+        # caps at CONDITIONAL rather than refusing the product.
+        if not cap_note and round(upper, 1) >= prefer_threshold:
+            cap_note = ("Capped below PREFER: you said this equipment is directly reachable from"
+                        " the Internet. Put it behind a firewall or VPN with no direct route,"
+                        " then assess it again.")
+        # An open critical flaw that anyone on the Internet can use without a
+        # login is not a weighting question either. A low declared consequence
+        # let these read 79.9: the device is also a way into the plant network,
+        # which the consequence of losing the device itself does not describe.
+        possible, certain = exposure_model.internet_critical(exposure.paths)
+        if possible:
+            avoid_below = (bands or BANDS)[1][0] - 0.1
+            low_cap = min(low_cap, avoid_below)
+            if certain:
+                high_cap = min(high_cap, avoid_below)
+            if round(composite, 1) > avoid_below:
+                cap_note = (
+                    f"Held at AVOID: {', '.join(possible[:4])}"
+                    + (" and more" if len(possible) > 4 else "")
+                    + (" are critical flaws" if len(possible) > 1 else " is a critical flaw")
+                    + " anyone on the Internet could use without a login. Remove the direct"
+                    " Internet route, or install firmware that fixes "
+                    + ("them" if len(possible) > 1 else "it") + ", then assess it again.")
+
+    if low_cap is not None:
         # Both ends, always: capping only when the raw upper end reached
         # PREFER let 79.95-79.99 through, which displays as 80.0.
-        composite = min(composite, prefer_threshold - 0.1)
-        upper = min(upper, prefer_threshold - 0.1)
+        composite = min(composite, low_cap)
+        upper = upper if high_cap is None else min(upper, high_cap)
     # Banded on the score as displayed. Banding the unrounded value showed
     # "AVOID 60.0" for 59.95-59.99, a verdict the printed number contradicts.
     verdict = ("AVOID" if gates else "VERIFY" if exposure.provisional else
@@ -944,6 +1018,8 @@ def assess(product_label, findings, advisories=(), weights=None,
     # that dependency on its face -- a reviewer should never have to diff two
     # assessments to discover that a dropdown decided the band.
     assertions = []
+    if network_exposure in exposure_model.ROUTE_FLOORS:
+        assertions.append(f"network exposure: {NETWORK_EXPOSURES[network_exposure][0]}")
     if interface != "unknown":
         assertions.append(f"attack reachability: {INTERFACES[interface][0]}")
     if prerequisites != "unknown" and exposure.prerequisites_applied:
@@ -978,7 +1054,9 @@ def assess(product_label, findings, advisories=(), weights=None,
     if cleared:
         notes.append(
             f"The selected firmware is outside the published affected range of all"
-            f" {len({f.cve for f in cleared})} CVE(s) recorded for this product, so"
+            f" {len({f.cve for f in cleared})} CVE(s) "
+            + ("from the vendor's own advisories" if bundle_open
+               else "recorded for this product") + ", so"
             " none of them applies and exposure is 100. The patch and vendor scores"
             " still describe the product's advisory record. Confirm the delivered"
             " unit actually runs this firmware.")
@@ -1015,7 +1093,7 @@ def assess(product_label, findings, advisories=(), weights=None,
             " CVE(s). A bundle establishes the component ships on the device,"
             " not that each of its CVEs is reachable there -- the cautions"
             " below say what still needs a human.")
-    if not first and third:
+    if base and not first and third:
         notes.append(
             "Every finding arrives via component bundles, so the pillars were"
             " measured on the bundle set -- treat the score as describing the"
@@ -1070,6 +1148,7 @@ def assess(product_label, findings, advisories=(), weights=None,
         assertions=assertions if assertion_note else [],
         worst_risk=max((p["z_max"] for p in exposure.paths), default=None),
         score_min=round(composite, 1), score_max=round(upper, 1),
+        score_cap=low_cap,
         exposure_min=exposure.safety_min, exposure_max=exposure.safety_max,
         provisional=exposure.provisional, verification=exposure.missing,
         paths=exposure.paths,

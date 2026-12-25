@@ -50,9 +50,11 @@ Out of scope:
 - The server is intended for a local workstation. It answers GET and HEAD only,
   reads no request body, writes nothing, runs no subprocess and never uses a
   request path as a filename. Every value that reaches a page is HTML-escaped.
-- Pages contain no JavaScript and load nothing from any origin. Every response
-  carries `Content-Security-Policy: default-src 'none'` with inline styles as
-  the only allowance, is never cached, cannot be framed and sends no referrer.
+- Pages load nothing from any other origin. Pages with a product box carry one
+  script, which asks `/suggest` on the same server for names as they are typed
+  and writes them as text; the pages work without it. Every response carries
+  `Content-Security-Policy: default-src 'none'`, allowing inline styles and that
+  script by its SHA-256 hash, is never cached, cannot be framed and sends no referrer.
 - On a loopback bind the `Host` header must name this machine, which stops a
   DNS-rebinding page from reading the local index.
 - There is no authentication and no multi-user support. Do not expose the

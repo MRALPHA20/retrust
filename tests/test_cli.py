@@ -374,9 +374,9 @@ def test_gated_product_is_not_labelled_missing_data():
     from retrust import report, score
     markup = report.render([_blocked()], weights=score.DEFAULT_WEIGHTS)
     assert "not enough data" not in markup
-    assert "disqualified below" in markup
+    assert '<span class="s">Blocked</span>' in markup
     assert "Not assessed." not in markup      # would contradict the gate
-    assert "Purchase blocker" in markup
+    assert "Why it is blocked" in markup
 
 
 def test_unassessable_product_still_says_so():
@@ -465,3 +465,15 @@ def test_score_suggests_the_manufacturer_for_a_misspelled_vendor(workspace, caps
                  "--no-sensitivity"]) == 2
     out = " ".join(capsys.readouterr().out.split())
     assert "Testco Electric" in out
+
+
+def test_compare_takes_the_same_site_answers_as_score(workspace):
+    """Compare had no site flags at all, so a shortlist could never leave VERIFY."""
+    site = ["--network-exposure", "internet_ot", "--consequence", "control", "--interface", "exposed",
+            "--prerequisites", "satisfiable", "--remediation", "affected"]
+    run(["score", "--vendor", "Testco", "--product", "TestPLC 9000", "--json", "one.json"] + site)
+    run(["compare", "--candidate", "Testco|TestPLC 9000", "--json", "many.json"] + site)
+    one, many = (json.loads((workspace / name).read_text())["results"][0]
+                 for name in ("one.json", "many.json"))
+    assert (many["verdict"], many["score"]) == (one["verdict"], one["score"])
+    assert many["network_exposure"] == "internet_ot" and many["consequence"] == "control"

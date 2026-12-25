@@ -1,0 +1,8 @@
+quantity,vendor,product,firmware,order_number,zone,network_exposure
+4,Siemens,,3.0.1,6ES7518-4AX00-1AB0,Mixing line,
+12,Schneider Electric,Modicon M340,,,Packing line,
+14,Siemens,,4.1.3,6GK5308-2FL10-2AA3,Plant backbone,
+6,Mitsubishi Electric,CC-Link IE TSN Industrial Managed Switch,,,Mixing line,
+2,Siemens,,,6GK5615-0AA00-2AA2,Remote site link,internet_ot
+3,Hitachi Energy,RTU500 series CMU Firmware,,,Substation,
+8,Moxa,EDS-405A,,,Packing line,

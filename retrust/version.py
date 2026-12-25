@@ -345,6 +345,44 @@ def _in_interval(group, version):
     return any(_holds(op, version, bound) for op, bound in group)
 
 
+def compare(a, b):
+    """-1, 0 or 1 for two parsed versions, with 4.5 equal to 4.5.0."""
+    left, right = _padded(a, b)
+    return (left > right) - (left < right)
+
+
+def format_version(parsed):
+    """A parsed version as text that parses back to the same version."""
+    parts, updates = parsed
+    text = ".".join(suffix if kind else f"{number}{suffix}"
+                    for kind, number, suffix in parts)
+    return text + "".join(f" Update {number}" for number in updates)
+
+
+def affects_position(windows, position):
+    """Is a point on the version line inside any of these intervals?
+
+    `position` is (version, above). With `above`, it is the point immediately
+    after that version: the first release "<= 3.8" does not cover, whatever the
+    vendor ends up calling it.
+    """
+    version, above = position
+    if not above:
+        return any(_in_interval(window, version) for window in windows)
+
+    def holds(op, bound):
+        after = compare(version, bound)
+        return after < 0 if op in ("<", "<=") else after >= 0 if op in (">", ">=") else False
+
+    for window in windows:
+        lowers = [c for c in window if c[0] in (">", ">=")]
+        uppers = [c for c in window if c[0] in ("<", "<=")]
+        if (all(holds(*c) for c in lowers + uppers) if lowers and uppers
+                else any(holds(*c) for c in window)):
+            return True
+    return False
+
+
 def is_determinate(range_text):
     """True when `affects` can decide this range. Used by the accuracy report."""
     return _normalize(range_text) is not None

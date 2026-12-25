@@ -176,9 +176,9 @@ def _footer_sources(provenance, weights, config_source):
         shown = ", ".join(f"{k} {v / total:.1%}" for k, v in weights.items())
         parts.append(f'<p>Weights ({_esc(config_source)}): {_esc(shown)}. '
                      'Change them in the config file and re-run; the sensitivity '
-                     'figures above show how much that would matter. Parts without '
-                     'measurable evidence are excluded and the remaining weights are '
-                     'adjusted.</p>')
+                     'figures above show how much that would matter. If patch, vendor '
+                     'or certification evidence is missing, that part keeps its weight and '
+                     'counts as a neutral 50.</p>')
     parts.append("</section>")
     return "".join(parts)
 
@@ -189,7 +189,7 @@ VERDICT_HELP = {
     "VERIFY": "More checks are needed before deciding. Ask your technical team to confirm the network access, operational consequences and firmware status listed below.",
     "PREFER": "A candidate for your shortlist. Complete the checks below before approving the purchase.",
     "CONDITIONAL": "Consider this product only after your technical team reviews the listed risks and missing evidence.",
-    "AVOID": "This assessment advises against the purchase because of a purchase blocker or a low score. Review the reasons below.",
+    "AVOID": "Advised against, because the score is under 60. Review the reasons below.",
     "NOT ASSESSED": "There is not enough usable information for a recommendation. Check the exact part number and ask the supplier for the firmware details.",
 }
 PILLAR_LABELS = {
@@ -226,6 +226,23 @@ def _esc(text):
     return html.escape(str(text))
 
 
+def record_link(identifier):
+    """A notice or CVE number that opens its official page.
+
+    The address is built only from a number of the exact published shape, so
+    no other text from a notice can become a link.
+    """
+    shown = f'<code>{_esc(identifier)}</code>'
+    if re.fullmatch(r'CVE-\d{4}-\d{4,}', identifier or ''):
+        address = f'https://nvd.nist.gov/vuln/detail/{identifier}'
+    elif match := re.fullmatch(r'ICS(M?)A-\d{2}-\d{3}-\d{2}[A-Z]?', identifier or ''):
+        kind = 'ics-medical-advisories' if match[1] else 'ics-advisories'
+        address = f'https://www.cisa.gov/news-events/{kind}/{identifier.lower()}'
+    else:
+        return shown
+    return f'<a href="{address}" target="_blank" rel="noopener noreferrer">{shown}</a>'
+
+
 def _probability(value):
     if value is None:
         return 'Not available'
@@ -235,8 +252,8 @@ def _probability(value):
 
 
 def _ids(escaped):
-    """Set the identifiers inside an already-escaped run of prose in monospace."""
-    return IDENTIFIER.sub(r"<code>\1</code>", escaped)
+    """Make the identifiers inside an already-escaped run of prose open their records."""
+    return IDENTIFIER.sub(lambda found: record_link(found.group(1)), escaped)
 
 
 def _caution_key(name):
@@ -312,7 +329,46 @@ def shows_a_range(subject, places=None):
     return shown(low) != shown(high)
 
 
-def score_label(subject, unit='', note=' (provisional)', missing='&mdash;', places=None):
+# Why a blocker stops a purchase, and what would change that, for a reader who
+# has never seen a gate name. Screening gates come first: no firmware lifts one.
+BLOCK_REASONS = (
+    ("Sanctioned or export-restricted entity", "The maker's name is on a US sanctions or export list", "supplier"),
+    ("Named on a covered list", "The maker's name is on a US list of restricted suppliers", "supplier"),
+    ("Ransomware-linked vulnerability", "Attackers have used one of its known flaws in ransomware attacks", "firmware"),
+    ("Known exploited vulnerability", "Attackers already use one of its known flaws", "firmware"),
+    ("Critical vulnerability with no available fix", "It has a critical flaw that attackers are likely to use, and no fix",
+     "no fix"),
+)
+BLOCK_ADVICE = {
+    "supplier": "Check that it is the same company, because only the name was compared. If it is, choose another "
+                "supplier. Your other answers do not change this.",
+    "firmware": "Don't buy it with this flaw open. Ask the supplier which firmware fixes it, then enter that version "
+                "in ReTrust. Answers about your network don't lift the block.",
+    "no fix": "Ask the manufacturer when a fix will come, or choose another product. Answers about your network "
+              "don't lift the block.",
+}
+
+
+def _gate_names(subject):
+    """Gate names from an Assessment, an Option or a batch record."""
+    return [gate if isinstance(gate, str) else gate['gate'] for gate in _reading(subject, 'gates') or ()]
+
+
+def block_reason(gate):
+    """One gate name as a plain sentence, without its full stop."""
+    return next((reason for name, reason, _ in BLOCK_REASONS if name == gate), gate)
+
+
+def why_blocked(subject):
+    """The reason that matters most and what would lift it, or two empty strings."""
+    names = _gate_names(subject)
+    for name, reason, kind in BLOCK_REASONS:
+        if name in names:
+            return reason, BLOCK_ADVICE[kind]
+    return (names[0], "Review the reason below before you decide.") if names else ("", "")
+
+
+def score_label(subject, unit='', note=' (provisional)', missing='&mdash;', places=None, blocked=''):
     """Consistent score display across report, terminal and comparison views.
 
     Every caller formats the same three fields, so the formatting lives here and
@@ -325,7 +381,12 @@ def score_label(subject, unit='', note=' (provisional)', missing='&mdash;', plac
       `missing`  stands in for an unscored product: an HTML entity in a page,
                  a plain word in a terminal.
       `places`   fixed decimals, for the column-aligned alternatives table.
+      `blocked`  stands in for the number when a blocker decided the verdict.
+                 A page that printed "AVOID 99.2" read as a mistake: the number
+                 never counted. Data exports keep it beside the gate names.
     """
+    if blocked and _gate_names(subject):
+        return blocked
     def shown(value):
         return str(value) if places is None else f'{value:.{places}f}'
 
@@ -368,7 +429,7 @@ def _calculation_summary(assessment):
         return number(low, high, 2)
     parts = ['<section class="calculation-summary"><h3>Applied scoring inputs</h3>',
              '<p class="tnote"><b>Network exposure:</b> ' + _esc(network)
-             + '. Connectivity is context; verified attack paths determine A.</p>',
+             + '. A route in from outside can lower the score. An isolated or OT-only network earns no credit by itself.</p>',
              '<p class="tnote"><b>Threat T:</b> ' + _esc(factor('T'))
              + ' · <b>Severity I:</b> ' + _esc(factor('I'))
              + ' · <b>Effective attack factor A:</b> ' + _esc(factor('A'))
@@ -387,30 +448,79 @@ def _calculation_summary(assessment):
         # An evidence-free range starts at 0 because nothing was measured, not
         # because the risk index saturated.
         parts.append('<p class="tnote">The conservative risk index has reached its maximum (R = 1). Further increases cannot reduce exposure safety below zero.</p>')
-    if any(note.startswith('Capped below PREFER:') for note in assessment.notes):
-        parts.append('<p class="tnote"><b>Policy cap applies:</b> The final score cannot enter PREFER while the stated unfixable credential issue remains. Exposure can change while the capped score remains the same.</p>')
+    capped = next((note for note in assessment.notes
+                   if note.startswith(('Capped below PREFER:', 'Held at AVOID:'))), None)
+    if capped:
+        cause = ('the direct Internet connection' if 'Internet' in capped
+                 else 'a built-in credential flaw with no vendor fix')
+        ceiling = 'at AVOID' if capped.startswith('Held') else 'below PREFER'
+        parts.append(f'<p class="tnote"><b>Score limit:</b> {cause} holds the result '
+                     f'{ceiling}, so other answers can change without moving the score.</p>')
     if assessment.gates:
-        parts.append('<p class="tnote">A mandatory purchase blocker determines AVOID regardless of the numerical score.</p>')
+        parts.append('<p class="tnote"><b>Why no number is shown above:</b> a purchase blocker decides the result. '
+                     f'Without it, the score would be {score_label(assessment, note="")}/100.</p>')
     parts.append('</section>')
     return ''.join(parts)
 
 
+# The page shows the questions themselves just above these checks, so it leaves
+# out which vulnerabilities each one concerns. The saved report lists them.
+CHECK_IDS = re.compile(r"\s*\((?:CVE|ICSA)-[^()]*\)$")
+
+# Notes that change how the headline is read. The page keeps these in view and
+# folds the rest; the saved report prints all of them.
+KEY_NOTES = ("Capped below PREFER:", "Held at AVOID:", "The name matched", "Firmware ")
+
+
+def _check_text(item, compact):
+    text = item.replace(" -- and ", " and ").replace(" -- ", ": ")
+    return CHECK_IDS.sub("", text) if compact else text
+
+
+def _score_parts(assessment, weights):
+    """The four parts of the score in one small table, for the web page."""
+    active = [p for p in assessment.pillars if p.name != "Evidence quality" and p.scored]
+    rows = ""
+    for pillar in assessment.pillars:
+        if pillar.name not in PILLAR_KEYS:
+            continue
+        share = _weight_share(pillar.name, weights, active) if pillar.scored else None
+        value = max(0, min(100, pillar.score)) if pillar.scored else 0
+        rows += (f'<tr><td>{_esc(PILLAR_LABELS.get(pillar.name, pillar.name))}</td>'
+                 f'<td class="n">{f"{pillar.score:.0f}" if pillar.scored else "no evidence"}</td>'
+                 f'<td class="meter"><span class="bar"><i style="width:{value:.0f}%"></i></span></td>'
+                 f'<td class="n">{"" if share is None else f"{share:.0%}"}</td></tr>')
+    return ('<h2>What the score is made of</h2><table class="score-parts"><thead><tr><th>Part</th>'
+            '<th class="n">Out of 100</th><th class="meter"></th><th class="n">Weight</th></tr></thead>'
+            f'<tbody>{rows}</tbody></table>')
+
+
 def _assessment_block(assessment, resolution=None, findings=(), stability=None,
-                      weights=None, tools='', hint=True):
+                      weights=None, tools='', hint=True, compact=False):
+    """One product's assessment.
+
+    The saved report prints everything in reading order. `compact` is the web
+    page: the same sections, with the answer, the site questions and the open
+    checks first and the working in one fold underneath.
+    """
     colour = VERDICT_COLOR.get(assessment.verdict, INERT)
     # Declared once on the block. The stripe, the verdict word and every meter
     # fill below all read --vc, so a product cannot end up half one state and
     # half another the way six separate inline colours eventually would.
-    parts = [f'<section class="block" style="--vc:{colour}">'
-             f'<h2>{_esc(assessment.product)}</h2>']
+    part = dict.fromkeys(('verdict', 'calculation', 'scope', 'checks', 'settings', 'factors',
+                          'stability', 'match', 'alerts', 'coverage', 'pillars', 'extra',
+                          'notes', 'more_notes', 'findings'), '')
 
-    if assessment.score is None:
+    reason, advice = why_blocked(assessment)
+    if reason:
+        # The blocker decided, so its reason takes the place of the number.
+        summary = f'<span class="s">Blocked</span><span class="n">{_esc(reason)}.</span>'
+    elif assessment.score is None:
         # Two very different states share "no score": a product we could not
         # assess, and one a gate disqualified outright. Saying "not enough data"
         # for the second is wrong -- the tool decided, and the reason is the
         # gate shown below.
-        reason = ("disqualified below" if assessment.gates
-                  else "product not identified" if resolution is not None and not resolution.resolved
+        reason = ("product not identified" if resolution is not None and not resolution.resolved
                   else "no applicable risk evidence" if resolution is not None and resolution.resolved
                   else "not enough data to assess")
         summary = f'<span class="s">no score</span><span class="n">{reason}</span>'
@@ -439,12 +549,14 @@ def _assessment_block(assessment, resolution=None, findings=(), stability=None,
     supplier_review = bool(assessment.cautions or assessment.third_party_count)
     if supplier_review:
         summary += '<span class="review-required">Supplier verification required before purchase</span>'
-    parts.append(f'<div class="verdict"><span class="v">'
+    part['verdict'] += (f'<div class="verdict"><span class="v">'
                  f'{_esc(assessment.verdict)}</span>{summary}</div>')
     explanation = VERDICT_HELP.get(assessment.verdict, "Review the evidence below.")
     if shows_a_range(assessment):
         explanation += " The range shows how the score could change."
-    if getattr(assessment, "evidence_free", False) and resolution is not None:
+    if advice:
+        explanation = advice
+    if getattr(assessment, "evidence_free", False) and resolution is not None and not advice:
         explanation = (
             "The product was identified, but no advisory records an affected vulnerability "
             "for it, so the range spans everything the missing evidence allows and its low "
@@ -459,33 +571,30 @@ def _assessment_block(assessment, resolution=None, findings=(), stability=None,
             "data, so nothing about it has been measured and no score is given. "
             "Check the manufacturer order number, vendor and model against the equipment "
             "nameplate, then assess it again.")
-    parts.append(f'<p class="result-help">{_esc(explanation)}</p>')
-    if assessment.score is not None:
-        parts.append('<p class="tnote">Higher scores are more favourable under the chosen settings. '
+    part['verdict'] += f'<p class="result-help">{_esc(explanation)}</p>'
+    if assessment.score is not None and not compact and not advice:
+        part['verdict'] += ('<p class="tnote">Higher scores are more favourable under the chosen settings. '
                      'The score is not a percentage chance that the equipment is secure.</p>')
 
-    parts.append(_calculation_summary(assessment))
+    part['calculation'] = _calculation_summary(assessment)
 
     if assessment.first_party_count and assessment.third_party_count:
         noun = 'vulnerability' if assessment.first_party_count == 1 else 'vulnerabilities'
-        parts.append(f'<p class="score-scope"><b>What this score covers:</b> '
+        part['scope'] = (f'<p class="score-scope"><b>What this score covers:</b> '
                      f'{assessment.first_party_count} {noun} from device-vendor advisories. '
                      f'<b>{assessment.third_party_count} additional vulnerabilities in bundled software '
                      'need separate supplier review.</b> Their reachability on this equipment '
                      'has not been confirmed.</p>')
 
     if assessment.verification:
-        parts.append('<section class="verification"><h3>What to check next</h3>'
+        part['checks'] = ('<section class="verification"><h3>What to check next</h3>'
                      '<p>A network or operations owner can help with these checks. '
                      'Unknown answers stay unresolved; ReTrust does not test your network.</p><ul>'
-                     + ''.join(f'<li>{_esc(item)}</li>' for item in assessment.verification)
+                     + ''.join(f'<li>{_esc(_check_text(item, compact))}</li>' for item in assessment.verification)
                      + '</ul></section>')
 
-    # Keep the verdict and its limits ahead of editing and download controls.
-    parts.append(tools)
-
     if assessment.vector:
-        parts.append('<details class="vector"><summary>Technical assessment settings</summary>'
+        part['settings'] = ('<details class="vector"><summary>Technical assessment settings</summary>'
                      f'<p><code>{_esc(assessment.vector)}</code></p>'
                      '<p class="tnote">Includes the scoring version, supplied firmware and '
                      'operator choices. The data token identifies '
@@ -502,7 +611,7 @@ def _assessment_block(assessment, resolution=None, findings=(), stability=None,
                     for bounds in entry['factors'].values())
                 rows.append('<tr><td>' + _esc(entry['cve']) + '</td>' + cells
                             + '<td>' + _esc(entry['advisory']) + '</td></tr>')
-        parts.append('<details><summary>How each vulnerability contributes</summary>'
+        part['factors'] = ('<details><summary>How each vulnerability contributes</summary>'
                      '<p>T = threat evidence, floored for service life; I = CVSS severity; '
                      'A = attack access; H = operational harm; '
                      'U = affected and unfixed. A range means evidence is missing. '
@@ -520,7 +629,7 @@ def _assessment_block(assessment, resolution=None, findings=(), stability=None,
 
     if stability is not None:
         klass = "robust" if (stability.gated or stability.robust) else "fragile"
-        parts.append(
+        part['stability'] = (
             f'<p class="stability {klass}"><b>Verdict stability.</b> '
             + ('A purchase blocker sets this verdict regardless of score weights.' if stability.gated else
                'This check was not run for this result. Resolve missing evidence before testing weight sensitivity.' if not stability.samples else
@@ -532,18 +641,18 @@ def _assessment_block(assessment, resolution=None, findings=(), stability=None,
 
     if resolution is not None:
         if resolution.resolved:
-            parts.append(
+            part['match'] = (
                 f'<p class="meta">Matched using {_esc(resolution.method.replace("_", " "))} '
                 f'&middot; {plural(resolution.product_count, "product")} across '
                 f'{plural(resolution.advisory_count, "advisory", "advisories")}'
                 ' (security notices)</p>')
         elif not assessment.gates:
-            parts.append(f'<div class="note"><b>Not identified.</b> '
+            part['alerts'] += (f'<div class="note"><b>Not identified.</b> '
                          f'{_esc(resolution.reason)}</div>')
 
     for gate in assessment.gates:
-        parts.append(
-            f'<div class="gate"><b>Purchase blocker &mdash; {_esc(gate["gate"])}</b><br>'
+        part['alerts'] += (
+            f'<div class="gate"><b>Why it is blocked</b><br>'
             f'{_ids(_esc(gate["detail"]))}'
             f'<span class="src">Source: {_esc(gate["source"])}</span></div>')
 
@@ -553,7 +662,7 @@ def _assessment_block(assessment, resolution=None, findings=(), stability=None,
     for caution in getattr(assessment, "cautions", ()):
         title, explanation = CAUTION_HELP.get(
             _caution_key(caution['caution']), (caution['caution'], caution['detail']))
-        parts.append(
+        part['alerts'] += (
             f'<div class="caution"><b>Supplier review needed &mdash; {_esc(title)}</b>'
             f'<p>{_esc(explanation)}</p><details><summary>Which vulnerabilities and sources?</summary>'
             f'<p>{_ids(_esc(caution["detail"]))}</p>'
@@ -563,45 +672,64 @@ def _assessment_block(assessment, resolution=None, findings=(), stability=None,
         scope = (' This percentage covers the scored device-vendor findings; '
                  'it does not confirm the applicability or safety of bundled software.'
                  if assessment.first_party_count and assessment.third_party_count else '')
-        parts.append('<details class="coverage"><summary>What evidence was checked?</summary>'
+        part['coverage'] = ('<details class="coverage"><summary>What evidence was checked?</summary>'
                      f'<p>Evidence completeness for scored findings: <b>{assessment.confidence:.0%}</b>. '
                      'This describes available scoring inputs, not independent verification of every fact '
                      'or a guarantee that the equipment is secure.' + scope + '</p></details>')
 
     if assessment.pillars:
-        parts.append(_pillar_table(assessment, weights, hint, section="scored"))
-        parts.append('<details class="assessment-more-info"><summary>Show more info</summary>'
+        part['pillars'] = _pillar_table(assessment, weights, hint, section="scored")
+        part['extra'] = ('<details class="assessment-more-info"><summary>Show more info</summary>'
                      + _pillar_table(assessment, weights, hint, section="additional")
                      + '</details>')
 
     for note in assessment.notes:
-        parts.append(f'<div class="note">{_ids(_esc(note))}</div>')
+        kind = 'notes' if not compact or note.startswith(KEY_NOTES) else 'more_notes'
+        part[kind] += f'<div class="note">{_ids(_esc(note))}</div>'
 
     ranked = sorted(findings, key=lambda f: (-(f.epss or 0), -(f.cvss or 0)))
     top = ranked[:10]
     if top:
+        part['findings'] = _cve_table(top, hint)
         if len(ranked) > len(top):
             # A capped table must say so: "54 need review" above a silent
             # 10-row table reads as the whole list. And the JSON export caps
             # at the same 10 and records the remainder in
             # `findings_truncated` -- claiming it "carries every finding" sent
             # a buyer to an export described as exhaustive that is not.
-            parts.append(f'<p class="tnote">Showing the {len(top)} most'
-                         f' significant of {len(ranked)} findings, ranked by'
-                         ' exploitation probability and then severity. The'
-                         ' JSON export carries the same selection and records'
-                         ' how many were left out.</p>')
-        parts.append(_cve_table(top, hint))
+            part['findings'] += (f'<p class="tnote">Showing the {len(top)} most'
+                                 f' significant of {len(ranked)} findings, ranked by'
+                                 ' exploitation probability and then severity. The'
+                                 ' JSON export carries the same selection and records'
+                                 ' how many were left out.</p>')
 
-    parts.append('</section>')
-    return "".join(parts)
+    if compact:
+        working = ''.join(part[name] for name in (
+            'match', 'pillars', 'more_notes', 'calculation', 'extra', 'factors', 'coverage',
+            'stability', 'settings'))
+        # The page header already names the product, so the block does not repeat it.
+        order = (part['verdict'], part['alerts'], tools, part['checks'], part['scope'],
+                 part['notes'], part['pillars'] and not advice and _score_parts(assessment, weights) or '', part['findings'],
+                 working and '<details class="working"><summary>'
+                 + ('More details' if advice and assessment.score is None else
+                    'What the score would be without the block' if advice else 'How this score was worked out')
+                 + '</summary>' + (_score_parts(assessment, weights) if advice and part['pillars'] else '')
+                 + working + '</details>')
+        return f'<section class="block" style="--vc:{colour}">' + ''.join(order) + '</section>'
+    # Keep the verdict and its limits ahead of editing and download controls.
+    return (f'<section class="block" style="--vc:{colour}"><h2>{_esc(assessment.product)}</h2>'
+            + part['verdict'] + part['calculation'] + part['scope'] + part['checks'] + tools
+            + part['settings'] + part['factors'] + part['stability'] + part['match'] + part['alerts']
+            + part['coverage'] + part['pillars'] + part['extra'] + part['notes'] + part['findings']
+            + '</section>')
 
 
 # Threat data feeds T. CVSS severity and network topology are context; actual
-# reachability and credible OT consequence are established separately in RT4.
+# reachability and credible OT consequence are established separately.
 FEEDS_EXPOSURE = {"Exploitation"}
 
-# Recorded and shown, but deliberately NOT a term: where the equipment sits
+# Recorded and shown, but deliberately NOT a term of its own (a route in
+# from outside raises T inside exposure instead): where the equipment sits
 # describes the deployment, it does not establish that an attacker can reach
 # the vulnerable service. Saying "not scored" here invited the obvious
 # question -- then where does reachability come from? -- so the row answers it.
@@ -639,6 +767,8 @@ def _pillar_table(assessment, weights, hint=True, section=None):
             + (f'<td class="n">{weight}</td>' if weight
                else '<td class="n na">within exposure</td>'
                if pillar.name in FEEDS_EXPOSURE
+               else '<td class="n na">within exposure</td>'
+               if pillar.name in CONTEXT_ONLY and assessment.network_exposure in score.exposure_model.ROUTE_FLOORS
                else '<td class="n na">context only</td>'
                if pillar.name in CONTEXT_ONLY
                else '<td class="n na">not scored</td>')
@@ -654,12 +784,13 @@ def _pillar_table(assessment, weights, hint=True, section=None):
                  '“within exposure” carry no weight of their own because they are inputs to '
                  'the exposure score rather than separate terms. “Context only” means the row '
                  'is recorded and reported but is not a term in the formula: where the equipment '
-                 'sits does not by itself establish that an attacker can reach a weakness, so it '
-                 'never moves the score. Attack reachability is taken from each weakness&rsquo;s own '
+                 'sits does not by itself establish or rule out that an attacker can reach a weakness. '
+                 'The exception is a route in from outside: an office network link, supplier remote access '
+                 'or a direct Internet connection raises the threat on network-reachable weaknesses, '
+                 'and the last rules out PREFER. Attack reachability is taken from each weakness&rsquo;s own '
                  'CVSS attack vector and the conditions it demands, narrowed only by what you have '
                  '<em>verified</em> &mdash; whether the affected service is reachable, and whether its '
-                 'required privileges, user interaction or attack conditions can be met. Those answers '
-                 'change the result; the network row does not. Evidence completeness is reported and '
+                 'required privileges, user interaction or attack conditions can be met. Evidence completeness is reported and '
                  'never scored.</p>')
     return "".join(parts)
 
@@ -682,12 +813,12 @@ def _cve_table(findings, hint=True):
              '<th>Affected firmware range</th></tr></thead><tbody>']
     for f in findings:
         parts.append(
-            f'<tr><td><code>{_esc(f.cve)}</code>'
+            f'<tr><td>{record_link(f.cve)}'
             + ('' if f.decided else ' <span class="meta">needs review</span>')
             + f'</td><td class="n">{"Not available" if f.cvss is None else f"{f.cvss:.1f}"}</td>'
             f'<td class="n">{_probability(f.epss)}</td>'
             f'<td>{"Listed in CISA KEV" if f.in_kev else "No record shown"}</td>'
-            f'<td><code>{_esc(f.advisory_id)}</code></td>'
+            f'<td>{record_link(f.advisory_id)}</td>'
             f'<td class="id rng">{_esc(f.version_range)}</td></tr>')
     parts.append('</tbody></table></div>')
     return "".join(parts)
@@ -710,7 +841,7 @@ def _weakest_pillar(assessment):
     return f"{weakest.name} {weakest.score:.0f}/100"
 
 
-def _summary_table(blocks, stabilities, hint=True):
+def _summary_table(blocks, stabilities, hint=True, compact=False):
     """Side-by-side ranking, so the decision is visible without scrolling."""
     rows = []
     for assessment, resolution, _ in blocks:
@@ -726,32 +857,32 @@ def _summary_table(blocks, stabilities, hint=True):
             "Not tested" if not st.samples else
             f"{st.agreement:.0%}" if st.dominant == assessment.verdict
             else f"{st.agreement:.0%} {_esc(st.dominant)}")
-        note = (assessment.gates[0]["gate"] if assessment.gates
+        note = (why_blocked(assessment)[0] if assessment.gates
                 else 'Supplier verification required' if assessment.cautions or assessment.third_party_count
-                else (f"Needs verification: {len(assessment.verification)} open"
-                      f" check(s)" if assessment.provisional and assessment.verification
+                else (f"{plural(len(assessment.verification), 'check')} still open" if assessment.provisional and assessment.verification
                       else _weakest_pillar(assessment))
                 if resolution.resolved else resolution.reason)
         rows.append(
             f'<tr class="cand" style="--vc:{colour}">'
             f'<td><b>{_esc(assessment.product)}</b></td>'
             f'<td class="v">{_esc(assessment.verdict)}</td>'
-            f'<td class="n">{score_label(assessment)}</td>'
+            f'<td class="n">{score_label(assessment, blocked="Blocked")}</td>'
             f'<td class="n">{"&mdash;" if assessment.score is None or not assessment.resolved else assessment.findings_count}</td>'
-            f'<td class="n">{robust}</td>'
-            f'<td>{_esc(note)}</td></tr>')
+            + ('' if compact else f'<td class="n">{robust}</td>')
+            + f'<td>{_esc(note)}</td></tr>')
     return ('<div class="tw" tabindex="0" role="region" aria-label="Candidate comparison, scroll horizontally for more columns">'
             + _scroll_hint('Scroll sideways to see all candidates’ evidence →', hint)
             + '<table><thead><tr><th>Candidate</th><th>Verdict</th>'
-            '<th class="n">Score</th><th class="n">Vulnerabilities</th><th class="n">Verdict stability</th><th>Main reason</th>'
+            '<th class="n">Score</th><th class="n">Vulnerabilities</th>'
+            + ('' if compact else '<th class="n">Verdict stability</th>') + '<th>Main reason</th>'
             '</tr></thead><tbody>' + "".join(rows) + '</tbody></table></div>'
-            '<p class="tnote">Verdict stability shows how often the most common verdict '
+            + ('' if compact else '<p class="tnote">Verdict stability shows how often the most common verdict '
             'repeated when score weights were changed. Below 90%, the result depends more '
             'strongly on the chosen weights. This does not measure evidence accuracy or '
-            'the stability of the ranking. A dash means this check was not run.</p>')
+            'the stability of the ranking. A dash means this check was not run.</p>'))
 
 
-def body(blocks, stabilities=None, weights=None, tools=''):
+def body(blocks, stabilities=None, weights=None, tools='', compact=False):
     """The summary table and assessment blocks, without the page around them.
 
     Split out so the local web server can put the same markup inside its own
@@ -759,9 +890,13 @@ def body(blocks, stabilities=None, weights=None, tools=''):
     the same assessment differently.
     """
     stabilities = stabilities or {}
-    summary = _summary_table(blocks, stabilities) if len(blocks) > 1 else ""
+    summary = _summary_table(blocks, stabilities, compact=compact) if len(blocks) > 1 else ""
+    several = compact and len(blocks) > 1
     return summary + "".join(
-        _assessment_block(a, r, f, stabilities.get(id(a), stabilities.get(a.product)), weights, tools)
+        (f'<details class="candidate"><summary>Why {_esc(a.product)} is {_esc(a.verdict)}</summary>' if several else '')
+        + _assessment_block(a, r, f, stabilities.get(id(a), stabilities.get(a.product)), weights, tools,
+                            compact=compact)
+        + ('</details>' if several else '')
         for a, r, f in blocks)
 
 
@@ -779,6 +914,20 @@ def _query_table(queries):
                'Add a version for each to compare on equal terms.</p>' if mixed else '')
             + '<div class="tw"><table><thead><tr><th>Vendor</th><th>Product / model</th>'
             '<th>Firmware</th><th>Order number</th></tr></thead><tbody>' + rows + '</tbody></table></div>')
+
+
+def render_plan(body_markup, css, title="ReTrust purchase plan", provenance=(), weights=None,
+                config_source=""):
+    """A saved purchase plan: self-contained, like every other report."""
+    return (
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        f"<title>{_esc(title)}</title><style>{CSS}{css}</style></head><body><div class=\"wrap\">"
+        f"<p class=\"meta\">ReTrust &middot; generated {date.today().isoformat()}</p>"
+        f"<h1>{_esc(title)}</h1>{body_markup}" + _footer_sources(provenance, weights, config_source)
+        + f'<p class="tnote">Model {_esc(score.SCORING_VERSION)} · Tool build '
+        f'{_esc(identity.build_fingerprint())}. Keep this plan with its data snapshot.</p>'
+        "</div></body></html>")
 
 
 def render(blocks, title="ReTrust assessment", snapshot="", stabilities=None,

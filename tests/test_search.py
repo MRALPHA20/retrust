@@ -480,3 +480,11 @@ def test_vendor_repeated_in_a_family_query_resolves_within_that_vendor(db):
     assert result.resolved and result.product_count == 2
     assert all(index.normalize_vendor(m.vendor) == 'testco' for m in result.matches)
     assert not match.resolve(db, vendor='Other Industries', product='Testco Electric TestPLC').resolved
+
+
+@pytest.mark.parametrize("typed,name", [("SIMTIC", "SIMATIC S7-1500"), ("Smiatic S71500", "SIMATIC S7-1500")])
+def test_suggest_recovers_a_typo_in_the_only_word_typed(db, typed, name):
+    """"ConrolLogix" got "not found" and nothing else to try."""
+    hits = search.suggest(db, vendor="Siemens", product=typed)["products"]
+    assert name in [hit.name for hit in hits] and hits[0].method == "similar"
+    assert search.suggest(db, vendor="Siemens", product="Zzqqxx")["products"] == []

@@ -329,7 +329,7 @@ def build_index(data_dir="data", db_path="data/retrust.db"):
             f"KEV {loaded['kev']:,}, EPSS {loaded['epss']:,}")
 
 
-def refresh_lists(data_dir="data"):
+def refresh_lists(data_dir="data", db_path=None):
     """Certification evidence and sanctions screening (~17 MB)."""
     # certification.refresh reports a count per scheme, and a scheme that failed
     # reports a message instead -- so total only what actually came back.
@@ -339,6 +339,8 @@ def refresh_lists(data_dir="data"):
         screening = supplychain.refresh(data_dir)
     except SystemExit as stop:      # it ends the process; here it is one step failing
         raise StepFailed(str(stop))
+    if db_path:
+        index.record_lists(db_path, schemes, screening.get('entities'))
     return (f"{certificates:,} certificates, "
             f"{screening.get('entities', 0):,} screened entities")
 
@@ -363,7 +365,7 @@ def steps(offline=False, skip_refresh=False):
                      lambda data, db, force: build_index(data, db)))
     if not (offline or skip_refresh):
         sequence.append(("lists", "Certification and sanctions lists (~17 MB)",
-                         lambda data, db, force: refresh_lists(data)))
+                         lambda data, db, force: refresh_lists(data, db)))
     return sequence
 
 

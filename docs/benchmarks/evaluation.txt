@@ -2,22 +2,22 @@ Measuring against the local index. This is the number ReTrust publishes;
 re-run it yourself to check it.
 
 IDENTIFIER COVERAGE   (what the corpus gives us to join on)
-  product entries                28,951
-  CPE -- what scanners join on         60    0.21%
-  order number, declared            8,211   28.36%
-  order number, recovered by us     1,364    4.71%
-  order number, either              9,575   33.07%
-  vendor name                      28,947   99.99%
-  product name                     28,951   100.00%
-  declared order numbers are 137x more available than CPE; all of them, 160x
+  product entries                30,435
+  CPE -- what scanners join on         60    0.20%
+  order number, declared            8,933   29.35%
+  order number, recovered by us     1,365    4.48%
+  order number, either             10,298   33.84%
+  vendor name                      30,431   99.99%
+  product name                     30,435   100.00%
+  declared order numbers are 149x more available than CPE; all of them, 172x
 
 VERSION-RANGE COVERAGE
-  ranges examined                28,651
-  decided deterministically      27,193   94.91%
-  undecidable by design             559    1.95%  (serial / revision / date scoped)
-  missed                            899    3.14%
+  ranges examined                30,133
+  decided deterministically      28,633   95.02%
+  undecidable by design             559    1.86%  (serial / revision / date scoped)
+  missed                            941    3.12%
 
-  accuracy on decidable ranges 96.80%
+  accuracy on decidable ranges 96.82%
 
 PRODUCT ROUND-TRIP
   products tested                 4,000
@@ -29,9 +29,9 @@ PRODUCT ROUND-TRIP
   recall (of all attempted)     99.70%
 
   by method:
-    exact_name     2,617/2,623 99.77%
-    order_number   1,334/1,334 100.00%
-    token_subset      37/37    100.00%
+    exact_name     2,576/2,582 99.77%
+    order_number   1,372/1,372 100.00%
+    token_subset      40/40    100.00%
 
   most common unparsed ranges:
        6  '<C3414-500-S02J2'
@@ -68,4 +68,4 @@ BUYER-QUERY SET   20/21 as a human would answer
   MISS  Belden RS switches                           abstained
         KNOWN MISS: Belden sits mid-key so only a substring guess would reach it and the tool refuses to guess
 
-JSON written to reports/qa/benchmark-current.json
+JSON written to docs/benchmarks/evaluation.json

@@ -113,7 +113,7 @@ def test_undecided_ranges_ask_the_vendor_to_confirm_citing_advisories():
     built = questions.build(_assessment(findings), findings)
     confirm = next(q for q in built if "quoting" in q.text)
     assert confirm.evidence == ["ICSA-26-002-01", "ICSA-26-003-02"]
-    assert "2 CVE(s)" in confirm.why
+    assert "2 known flaws still apply" in confirm.why
 
 
 def test_wormable_vectors_prompt_the_secure_by_default_question():
@@ -230,7 +230,7 @@ def test_format_report_closes_with_questions_not_accusations():
     built = questions.build(_assessment(), [])
     text = questions.format_report("TestPLC 9000", built)
     assert "questions, not accusations" in text
-    assert "diligent discloser" in text
+    assert "Judge the answers" in " ".join(text.split())
 
 
 def test_format_report_stays_ascii_and_inside_eighty_columns():
@@ -251,12 +251,34 @@ def test_an_unresolved_product_never_claims_a_clean_history():
     advisory names it", and the annex must not conflate the two."""
     assessment = score.not_assessed("Siemems Mystery PLC", "vendor unknown")
     built = questions.build(assessment, [])
-    accounted = [q for q in built if "could not resolve" in q.why]
+    accounted = [q for q in built if "could not match" in q.why]
     assert len(accounted) == 1
-    assert all("No advisory in this index" not in q.why for q in built)
+    assert all("No notice in ReTrust's records" not in q.why for q in built)
 
 
 def test_a_novel_length_product_name_stays_inside_the_header():
     text = questions.format_report("X" * 330, questions.build(_assessment(), []))
     assert max(len(line) for line in text.splitlines()) <= 80
     assert text.isascii()
+
+
+def test_the_message_asks_everything_and_keeps_the_reasons_out():
+    built = questions.build(*_everything())
+    text = questions.format_message("TestPLC 9000", built)
+    assert text.startswith("Subject: Security questions about TestPLC 9000\n")
+    for number, question in enumerate(built, 1):
+        assert f"{number}. {question.text}\n" in text
+        assert question.why not in text
+    # What moved the verdict is the buyer's business, not the seller's.
+    assert "gate:" not in text and "ReTrust" not in text
+
+
+def test_a_cut_list_is_given_in_full_at_the_end_of_the_message():
+    """Nobody can answer for "and 3 more" without knowing which three."""
+    findings = [_finding(f"CVE-2026-{n:04}", remediation="none_available") for n in range(1, 10)]
+    text = questions.format_message("TestPLC 9000", questions.build(_assessment(findings), findings))
+    body, _, lists = text.partition("Full lists")
+    assert "and 3 more (full list at the end)" in body and "CVE-2026-0009" not in body
+    assert all(f"CVE-2026-{n:04}" in lists for n in range(1, 10))
+    short = questions.format_message("TestPLC 9000", questions.build(_assessment(findings[:6]), findings[:6]))
+    assert "Full lists" not in short

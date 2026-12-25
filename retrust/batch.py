@@ -39,6 +39,11 @@ OWNER_FIELDS = ('network_exposure', 'assessment_type', 'consequence', 'interface
                 'prerequisites', 'remediation')
 COLUMN_ALIASES.update({name: {name} for name in OWNER_FIELDS})
 
+# What `retrust plan` needs beyond the product: how many, and where they go.
+PLAN_FIELDS = ('quantity', 'zone')
+COLUMN_ALIASES.update(quantity={"quantity", "qty", "count", "units", "number of units"},
+                      zone={"zone", "area", "site", "location", "cell", "plant area"})
+
 # Bumped whenever the JSON shape changes in a way a consumer would notice.
 SCHEMA_VERSION = 3
 
@@ -104,29 +109,54 @@ def read_candidates(path):
                 key = _canonical(name)
                 if key and value is not None and str(value).strip():
                     row[key] = str(value).strip()
-            if any(row.values()):
+            if any(value for key, value in row.items() if key not in PLAN_FIELDS):
                 _validate_context(row, source)
                 rows.append(row)
     else:
-        reader = csv.DictReader(text.splitlines())
-        if not reader.fieldnames:
-            raise SystemExit(f"{source} has no header row")
-        mapping = {name: _canonical(name) for name in reader.fieldnames}
-        if not any(mapping.values()):
-            raise SystemExit(
-                f"{source}: no recognised columns. Expected some of: "
-                + ", ".join(sorted(COLUMN_ALIASES)))
-        for entry in reader:
-            row = {k: None for k in QUERY_FIELDS}
-            for name, value in entry.items():
-                if (key := mapping.get(name)) and value and value.strip():
-                    row[key] = value.strip()
-            if any(row.values()):
-                _validate_context(row, source)
-                rows.append(row)
+        rows = _csv_candidates(text, source)
 
     if not rows:
         raise SystemExit(f"{source} contained no candidates")
+    return rows
+
+
+def parse_pasted(text, source="Your list"):
+    """Candidates from text pasted out of a spreadsheet, comma or tab separated.
+
+    A header row is optional. Without one the columns are taken in the order the
+    form shows them.
+    """
+    lines = [line for line in (text or "").splitlines() if line.strip(" ,\t")]
+    if not lines:
+        return []
+    delimiter = "\t" if "\t" in lines[0] else ","
+    first = next(csv.reader([lines[0]], delimiter=delimiter))
+    if not any(_canonical(name) for name in first):
+        lines.insert(0, delimiter.join(PASTED_COLUMNS))
+    return _csv_candidates("\n".join(lines), source, delimiter)
+
+
+PASTED_COLUMNS = ("quantity", "vendor", "product", "firmware", "order_number", "zone")
+
+
+def _csv_candidates(text, source, delimiter=","):
+    rows = []
+    reader = csv.DictReader(text.splitlines(), delimiter=delimiter)
+    if not reader.fieldnames:
+        raise SystemExit(f"{source} has no header row")
+    mapping = {name: _canonical(name) for name in reader.fieldnames}
+    if not any(mapping.values()):
+        raise SystemExit(
+            f"{source}: no recognised columns. Expected some of: "
+            + ", ".join(sorted(COLUMN_ALIASES)))
+    for entry in reader:
+        row = {k: None for k in QUERY_FIELDS}
+        for name, value in entry.items():
+            if (key := mapping.get(name)) and value and value.strip():
+                row[key] = value.strip()
+        if any(value for key, value in row.items() if key not in PLAN_FIELDS):
+            _validate_context(row, source)
+            rows.append(row)
     return rows
 
 

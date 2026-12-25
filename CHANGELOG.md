@@ -4,7 +4,7 @@ Notable changes to the ReTrust software are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Scoring-model versions (RT6, RT8 and so on) are versioned separately and
+Scoring-model versions (RT6, RT9 and so on) are versioned separately and
 described in the [scoring methodology](docs/explainers/scoring.html). A score
 carries its model version, so results stay comparable across software releases.
 This file records the software.
@@ -13,22 +13,46 @@ This file records the software.
 
 ### Added
 
+- `retrust plan` and the **Plan a purchase** page: the firmware to order for each
+  product on a purchase list, the published flaws those products share, and draft
+  wording for the order. Mistyped product names now get suggestions. Lists accept `quantity` and `zone` columns.
+- Product boxes suggest manufacturers and models while a name is typed. This is
+  the one script on the pages. The content security policy allows it by its hash
+  and every page works without it.
+- A white and a dark version of every page, white unless the reader switches.
 - An issue-template config so GitHub offers private vulnerability reporting
   before a blank issue, as `SECURITY.md` asks, plus a link to the
   documentation index.
 
 ### Changed
 
+- The website is simpler. The menu has four pages instead of eleven and always
+  fits the window, so it no longer jumps back to its top after a click. A
+  product's alternatives, supplier questions and past notices are tabs on its own
+  page and keep the answers given. The result page shows the verdict, two site
+  questions and what is left to check, with the working in one fold. Every earlier address still works.
+- Scoring model RT9. Equipment declared directly on the Internet scores lower,
+  cannot be PREFER, and stays at AVOID while a critical no-login flaw is open;
+  vendor remote access and an IT–OT connection lower the score by less. RT8
+  scored them all like an isolated network. Left blank, the low end of the
+  range assumes direct Internet. Patch and vendor evidence is measured
+  on the product's whole advisory record, so firmware that only removes flaws no
+  longer scores worse. Weights and bands are unchanged.
+- An AVOID that comes from a purchase blocker shows "Blocked" and the reason in
+  place of a number, on the website and in its reports.
+- Supplier screening names the two companies the FCC added in 2026, and the
+  built-in IEC 62443 entries follow the current Siemens certificate and Rockwell list.
+- `retrust doctor` reports the data inside a restored snapshot instead of calling
+  its feeds missing.
 - Package metadata names the authors as the LICENSE copyright line does,
   rather than publishing contributors' personal addresses, and declares the
   Python versions, environments and audiences the project supports.
 
 ## [0.1.0] - 2026-10-30
 
-First tagged release. The software is feature-complete for procurement review
-and is not yet published; the repository remains private pending the owner's
-decision. Version 0 signals that the command-line surface, the HTTP routes and
-the export schemas may still change without a major-version bump.
+First release. The software is feature-complete for procurement review.
+Version 0 signals that the command-line surface, the HTTP routes and the export
+schemas may still change without a major-version bump.
 
 ### Added
 

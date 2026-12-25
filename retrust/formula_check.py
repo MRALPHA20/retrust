@@ -1,4 +1,4 @@
-"""Independent deployment check over every indexed vendor/model and five scenarios."""
+"""Independent deployment check over every indexed vendor/model and seven scenarios."""
 import argparse
 import collections
 from datetime import datetime, timezone
@@ -11,6 +11,8 @@ from . import cli, identity, index, score, weakness
 
 SCENARIOS = {
     'reachable': dict(network_exposure='it_ot', interface='exposed', prerequisites='satisfiable', consequence='control', remediation='affected'),
+    'on_the_internet': dict(network_exposure='internet_ot', interface='exposed', prerequisites='satisfiable', consequence='control', remediation='affected'),
+    'vendor_access': dict(network_exposure='remote_vendor', interface='exposed', prerequisites='satisfiable', consequence='control', remediation='affected'),
     'minor_impact': dict(network_exposure='internet_ot', interface='exposed', prerequisites='satisfiable', consequence='minor', remediation='affected'),
     'verified_blocked': dict(network_exposure='ot_only', interface='blocked', prerequisites='satisfiable', consequence='safety', remediation='affected'),
     'unknown': dict(network_exposure=None, interface='unknown', prerequisites='unknown', consequence=None, remediation='unknown'),
@@ -25,9 +27,12 @@ LATE_FIRMWARE = '99999'
 # RT7 service-life threat floors, restated here rather than imported so a
 # change to exposure.THREAT_FLOORS has to be made twice to pass.
 FLOORS = {'wormable': .50, 'remote': .30, 'local': .15, 'physical': .05}
+# RT9, restated for the same reason: a route in from outside raises only these.
+ROUTES = {'it_ot': {'wormable': .60, 'remote': .40}, 'remote_vendor': {'wormable': .70, 'remote': .45},
+          'internet_ot': {'wormable': .90, 'remote': .60}}
 
 
-def floor(vector):
+def floor(vector, network=None):
     """Access-profile floor read straight from the vector string, not via cvss.parse."""
     metrics = {}
     for part in (vector or '').strip().split('/'):
@@ -38,10 +43,11 @@ def floor(vector):
     if av in ('L', 'P'):
         return FLOORS['local' if av == 'L' else 'physical']
     if av not in ('N', 'A'):
-        return FLOORS['wormable']       # unreadable vector: never lowers risk
+        return ROUTES.get(network, FLOORS)['wormable']  # unreadable vector: never lowers risk
     unauthenticated = metrics.get('PR', metrics.get('Au')) == 'N'
     hands_off = metrics.get('UI') not in ('R', 'A')
-    return FLOORS['wormable' if av == 'N' and unauthenticated and hands_off else 'remote']
+    profile = 'wormable' if av == 'N' and unauthenticated and hands_off else 'remote'
+    return ROUTES[network][profile] if network in ROUTES and av == 'N' else FLOORS[profile]
 
 
 def composite(assessment, weights, exposures):
@@ -82,14 +88,19 @@ def validate_evidence_free(assessment, weights):
     assert assessment.score == assessment.score_min
 
 
-def validate_cleared(assessment, options, weights, bands):
+def validate_cleared(assessment, options, weights, bands, bundle_open=False):
     """Firmware outside every published range: exposure 100, scored, never floored."""
     assert assessment.exposure_min == assessment.exposure_max == 100, ('exposure', assessment.exposure_min)
     assert not assessment.evidence_free and assessment.cleared_count, 'cleared firmware not flagged'
     assert not assessment.gates, ('gated', assessment.gates)
-    want = round(composite(assessment, weights, (100.0,))[0], 1)
-    assert assessment.score == assessment.score_min == assessment.score_max == want, ('score', assessment.score, want)
-    assert assessment.provisional == (options.get('network_exposure') is None), 'provisional'
+    want = composite(assessment, weights, (100.0,))[0]
+    if options.get('network_exposure') == 'internet_ot':
+        want = min(want, bands[0][0] - .1)
+    high = want = round(want, 1)
+    if options.get('network_exposure') is None:
+        want = round(min(want, bands[0][0] - .1), 1)
+    assert assessment.score == assessment.score_min == want and assessment.score_max == high, ('score', assessment.score, want)
+    assert assessment.provisional == (options.get('network_exposure') is None or bundle_open), 'provisional'
     expected = 'VERIFY' if assessment.provisional else next(label for threshold, label in bands if want >= threshold)
     assert assessment.verdict == expected, ('verdict', assessment.verdict, expected)
 
@@ -101,27 +112,40 @@ def validate(assessment, findings, options, weights, bands):
         return
     cleared = [f for f in findings if getattr(f, 'outside_range', False)]
     findings = [f for f in findings if not getattr(f, 'outside_range', False)]
-    base = [f for f in findings if not f.third_party] or findings
+    first = [f for f in findings if not f.third_party]
+    own_record = first or [f for f in cleared if not f.third_party]
+    # Once the vendor has advisories of its own, a component bundle never
+    # becomes the measured set: it holds the verdict at VERIFY instead.
+    bundle_open = bool(findings and not first and own_record)
+    base = [] if bundle_open else first or findings
+    internet = options.get('network_exposure') == 'internet_ot'
+    network_unknown = options.get('network_exposure') is None
     if not base and cleared:
-        validate_cleared(assessment, options, weights, bands)
+        validate_cleared(assessment, options, weights, bands, bundle_open)
         return
     if not base:
         validate_evidence_free(assessment, weights)
         return
     risks = {}
+    exposed_critical = [False, False]       # [established, possible]
     for f in base:
         signal = [v for v in (1.0 if f.in_kev or f.ransomware else 0.0 if f.kev_available else None, f.lev, f.epss) if v is not None]
         low = max(signal, default=0.0)
         complete = f.kev_available and f.epss is not None
         threat = (low, low if low == 1 or complete else 1.0)
         if low < 1:
-            minimum = floor(f.vector)
-            threat = (max(threat[0], minimum), max(threat[1], minimum))
+            minimum = floor(f.vector, options.get('network_exposure'))
+            worst = floor(f.vector, 'internet_ot') if options.get('network_exposure') is None else minimum
+            threat = (max(threat[0], minimum), max(threat[1], worst))
+        wormable = floor(f.vector) == FLOORS['wormable']
         severity = 1.0 if f.cvss is None else min(1.0, max(0.0, f.cvss / 10))
         attack = (0.0, 0.0) if options['interface'] == 'blocked' else (0.0, 1.0) if options['interface'] == 'unknown' else (1.0, 1.0)
         h = {'control': .8, 'minor': .2, 'safety': 1.0}.get(options['consequence'])
         harm = (0.0, 1.0) if h is None else (h, h)
         applicable = (1.0, 1.0) if options['remediation'] == 'affected' or f.decided else (0.0, 1.0)
+        if (internet or network_unknown) and wormable and severity >= .9:
+            for side in (0, 1):
+                exposed_critical[side] |= attack[side] * applicable[side] == 1
         z = [math.prod(values[side] for values in (threat, (severity, severity), attack, harm, applicable))
              for side in (0, 1)]
         previous = risks.setdefault(f.cve, [0.0, 0.0])
@@ -141,8 +165,14 @@ def validate(assessment, findings, options, weights, bands):
     raw = composite(assessment, weights, exposures)
     unfixable = {f.cve for group in weakness.classify(base) if group.name in weakness.UNMITIGABLE for f in base if f.cve in group.cves and not f.fixed}
     prefer = bands[0][0]
-    if unfixable:
+    if unfixable or internet:
         raw = [min(value, prefer - .1) for value in raw]
+    if network_unknown:         # the low end is the worst answer, the high end is not
+        raw[0] = min(raw[0], prefer - .1)
+        exposed_critical[0] = False
+    # The low end answers for a flaw that may be open, the high end only for one that is.
+    raw = [min(value, bands[1][0] - .1) if critical else value
+           for value, critical in zip(raw, reversed(exposed_critical))]
     for got, want in zip((assessment.score_min, assessment.score_max), raw):
         assert math.isclose(got, round(want, 1), abs_tol=1e-8), ('score', got, want)
     assert assessment.score == assessment.score_min
@@ -196,7 +226,7 @@ def run(db='data/retrust.db', data_dir='data'):
         return dict(passed=not counts['failures'], model_version=score.SCORING_VERSION,
                     source_build=identity.build_fingerprint(), data_fingerprint=identity.data_fingerprint(connection, data_dir),
                     checked_at=datetime.now(timezone.utc).isoformat(), counts=dict(counts), failures=failures,
-                    scope='Every indexed vendor/model; reachable, minor impact, verified blocked, unknown and unverified-fix scenarios, plus a late firmware that clears every published range. Evidence-free products are checked as full-range VERIFY; unidentified ones are checked to carry no score at all. Arithmetic consistency, not predictive accuracy.')
+                    scope='Every indexed vendor/model; reachable, on the Internet, open to vendor access, minor impact, verified blocked, unknown and unverified-fix scenarios, plus a late firmware that clears every published range. Evidence-free products are checked as full-range VERIFY; unidentified ones are checked to carry no score at all. Arithmetic consistency, not predictive accuracy.')
     finally:
         connection.close()
         context['screening'].close()

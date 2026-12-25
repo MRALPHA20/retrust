@@ -162,6 +162,21 @@ def products(connection, query, vendor=None, limit=20):
             and _boundary_ok(row["rung"], word_tokens, hit.name)]
 
 
+def models(connection, vendor, limit=20):
+    """A manufacturer's products, the ones most notices name first."""
+    vendor_key = normalize_vendor(vendor or "")
+    if not vendor_key:
+        return []
+    rows = connection.execute(
+        "SELECT vendor_key, name_key, MIN(name) name, COUNT(DISTINCT advisory_id) advisories"
+        " FROM product WHERE vendor_key = ? AND name_key != '' GROUP BY name_key"
+        " ORDER BY advisories DESC, name LIMIT ?", (vendor_key, _cap(limit))).fetchall()
+    vendor_names, names = _labels(connection, rows)
+    return [Hit("vendor", advisories=row["advisories"],
+                vendor=vendor_names.get((row["vendor_key"],), ""),
+                name=names.get((row["vendor_key"], row["name_key"]), row["name"])) for row in rows]
+
+
 def _widening_tokens(query, normalise):
     """The alphanumeric word-tokens a widening rung searches on."""
     words = re.split(r"[^A-Za-z0-9]+", query or "")
@@ -355,6 +370,8 @@ def suggest(connection, vendor=None, product=None, limit=5, order_number=None):
     if product:
         found["products"] = products(
             connection, product, vendor=vendor if known else None, limit=limit)
+        if known and not found["products"]:
+            found["products"] = _closest_products(connection, product, vendor_key, limit)
     if order_number and not found["products"]:
         # Read the unmatched order number as a name and search on that.
         supplied = split_product_query(connection, order_number)
@@ -369,9 +386,7 @@ def _closest_vendors(connection, key, limit):
 
     Ratios round to a tenth before sorting, so corpus weight settles a near tie:
     "Seimens" puts Siemens (0.86, 1,041 advisories) above Simens (0.92, one).
-    Six hundredths of a ratio is not evidence; an advisory count is. Product
-    names are left to the word tests, which already recover a typo in any name
-    of more than one word.
+    Six hundredths of a ratio is not evidence; an advisory count is.
     """
     if not (wanted := _cap(limit)):
         return []
@@ -386,6 +401,33 @@ def _closest_vendors(connection, key, limit):
             for near in close]
     hits.sort(key=lambda hit: (-round(hit.similarity, 1), -hit.advisories))
     return hits
+
+
+def _closest_products(connection, query, vendor_key, limit):
+    """Edit distance over one vendor's product names, when no word test matched.
+
+    The word tests recover a typo in a name of several words. They cannot help
+    with "ConrolLogix" or "TwnCAT", where the misspelled word is all there is.
+    Names are compared up to the length typed, so a long title does not count
+    against somebody who typed its first word. Only ever a suggestion.
+    """
+    key = normalize_name(query)
+    if len(key) < 4 or not (wanted := _cap(limit)):
+        return []
+    rows = connection.execute(
+        "SELECT vendor_key, name_key, MIN(vendor) vendor, MIN(name) name,"
+        " COUNT(DISTINCT advisory_id) advisories FROM product"
+        " WHERE vendor_key = ? AND name_key != '' GROUP BY name_key", (vendor_key,)).fetchall()
+    scored = []
+    for row in rows:
+        ratio = max(difflib.SequenceMatcher(None, key, row["name_key"][:len(key) + extra]).ratio()
+                    for extra in (0, 1))
+        if ratio >= SIMILAR_CUTOFF:
+            scored.append((ratio, row))
+    scored.sort(key=lambda pair: (-round(pair[0], 1), -pair[1]["advisories"], pair[1]["name"]))
+    return [Hit("similar", vendor=row["vendor"], name=row["name"],
+                advisories=row["advisories"], similarity=round(ratio, 2))
+            for ratio, row in scored[:wanted]]
 
 
 def _clip(text, width):

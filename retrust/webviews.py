@@ -3,7 +3,7 @@
 import html
 from collections import Counter
 
-from . import dossier, lev, ssvc, timeline
+from . import dossier, lev, questions, report, ssvc, timeline
 
 
 def _esc(value):
@@ -33,6 +33,15 @@ def _facts(items):
         for label, value in items) + '</dl>'
 
 
+def _records(ids):
+    return '<ul class="records">' + ''.join(f'<li>{report.record_link(item)}</li>' for item in ids) + '</ul>'
+
+
+def _cell(value):
+    linked = report.record_link(str(value))
+    return linked if linked.startswith('<a ') else _esc(value)
+
+
 def _table(headers, rows, caption):
     return ('<div class="tw" tabindex="0" role="region" '
             f'aria-label="{_esc(caption)}; scroll sideways for more columns">'
@@ -40,7 +49,7 @@ def _table(headers, rows, caption):
             f'<table><caption>{_esc(caption)}</caption><thead><tr>'
             + ''.join(f'<th scope="col">{_esc(label)}</th>' for label in headers)
             + '</tr></thead><tbody>' + ''.join(
-                '<tr>' + ''.join(f'<td>{_esc(cell)}</td>' for cell in row) + '</tr>'
+                '<tr>' + ''.join(f'<td>{_cell(cell)}</td>' for cell in row) + '</tr>'
                 for row in rows) + '</tbody></table></div>')
 
 
@@ -124,14 +133,26 @@ def exploitation(product, estimates, corpus_share=None, kev_loaded=True):
 
 
 def supplier_questions(product, items):
-    parts = [f'<h2 class="subject">{_esc(product)}</h2><ol class="supplier-questions">']
+    """The message to send, then why each question is in it."""
+    message = questions.format_message(product, items)
+    # Tall enough to show it all in browsers that cannot size it to its text.
+    rows = min(40, sum(1 + len(line) // 80 for line in message.splitlines()) + 1)
+    parts = [f'<label for="message">Message for the seller of <span class="subject">{_esc(product)}</span></label>'
+             f'<textarea id="message" class="message" rows="{rows}" readonly>{_esc(message)}</textarea>'
+             '<p class="helper">To copy it, click in the message, press Ctrl+A and then Ctrl+C. On a phone, '
+             'hold your finger on the text, then choose Select all and Copy.</p>'
+             '<h2>Why each question is asked</h2><ol class="supplier-questions">']
     for question in items:
-        parts.append(f'<li><p>{_esc(question.text)}</p><details>'
-                     '<summary>Why ask this? View supporting evidence</summary>'
-                     f'<p>{_esc(question.why)}</p>')
-        if question.evidence:
-            parts.append('<ul>' + ''.join(f'<li>{_esc(item)}</li>' for item in question.evidence) + '</ul>')
-        parts.append('</details></li>')
+        parts.append(f'<li><p><b>{_esc(question.text)}</b></p><p>{_esc(question.why)}</p>')
+        facts = [item for item in question.evidence if item not in question.ids and not item.startswith('and ')]
+        if facts:
+            parts.append(f'<p class="helper">Based on: {_esc("; ".join(facts))}</p>')
+        if question.ids:
+            shown, rest = question.ids[:questions.MAX_CITED], question.ids[questions.MAX_CITED:]
+            parts.append(_records(shown))
+            if rest:
+                parts.append(f'<details><summary>Show {len(rest)} more</summary>{_records(rest)}</details>')
+        parts.append('</li>')
     parts.append('</ol><details><summary>Terms your supplier may use</summary><dl class="term-list">'
                  '<dt>Firmware</dt><dd>The software running inside the equipment.</dd>'
                  '<dt>Mitigation or workaround</dt><dd>A protective measure used when a permanent fix is not yet in place.</dd>'
@@ -139,8 +160,8 @@ def supplier_questions(product, items):
                  '<dt>CSAF</dt><dd>A structured format for publishing security notices so tools can read them.</dd>'
                  '<dt>SBOM</dt><dd>A list of the software components included with the product. CycloneDX is one format for this list.</dd>'
                  '<dt>CVE</dt><dd>A reference number for a known security weakness.</dd></dl></details>'
-                 '<p class="helper">A long question list does not make a manufacturer less trustworthy. '
-                 'Judge the written answers and supporting evidence.</p>')
+                 '<p class="helper">A long list does not make a manufacturer worse. Judge the answers, '
+                 'not the number of questions.</p>')
     return ''.join(parts)
 
 
@@ -211,7 +232,7 @@ def advisory_history(subject, history):
         'Published notices and available fixes by year'))
     parts.append('<p>A notice offering a fix does not mean the fix is installed on your equipment. '
                  'The same vulnerability can appear in more than one year.</p>')
-    if history.quiet_months is not None:
+    if history.quiet_months:
         parts.append(f'<p>No newer notice appears for {_count(history.quiet_months, "whole month")}, '
                      f'measured against the dataset’s latest notice date, {_esc(history.as_of)}.</p>')
     if history.undated or history.missing:

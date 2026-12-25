@@ -48,7 +48,7 @@ def footer(c,doc):
     w,h=doc.pagesize
     c.setStrokeColor(LINE);c.line(48,45,w-48,45)
     c.setFont('Helvetica',8);c.setFillColor(SOFT)
-    c.drawString(48,30,'RETRUST / Technical overview / RT8 / 28 October 2026')
+    c.drawString(48,30,'RETRUST / Technical overview / RT9 / 24 December 2026')
     c.drawRightString(w-48,30,f'{doc.page}')
     c.setFillColor(TEAL);c.rect(0,h-7,w,7,fill=1,stroke=0)
     c.restoreState()
@@ -87,8 +87,8 @@ def build():
         ['5. Assess','Apply hard gates and calculate weighted evidence pillars. Show missing evidence separately from a good score.'],
         ['6. Review and export','Compare candidates, inspect evidence, prepare supplier questions, and retain HTML, JSON, CSV or VEX output as appropriate.']],[100,399]),Spacer(1,17),
         p('Why manufacturer order numbers matter','H2'),
-        p('Measured on 28 September 2026 across the local CISA OT corpus, only 60 of 28,951 product entries carried a CPE identifier (0.21%). Declared order numbers appear on 8,211 entries (28.36%); including recovered numbers raises coverage to 9,575 entries (33.07%).'),
-        p('That is about 137 times as many entries with declared order numbers as with CPE. It supports ReTrust\'s choice of input identifier for this dataset. It does not measure a scanner\'s total identifier coverage or its performance on industrial networks.'),
+        p('Measured on 24 December 2026 across the local CISA OT corpus, only 60 of 30,435 product entries carried a CPE identifier (0.20%). Declared order numbers appear on 8,933 entries (29.35%); including recovered numbers raises coverage to 10,298 entries (33.84%).'),
+        p('That is about 149 times as many entries with declared order numbers as with CPE. It supports ReTrust\'s choice of input identifier for this dataset. It does not measure a scanner\'s total identifier coverage or its performance on industrial networks.'),
         note('An advisory product entry is not a unique device','The same product can appear in multiple advisories. Corpus totals describe records, not installed assets or unique hardware models.'),PageBreak()]
 
     story += page('How to read a verdict','02 / Scoring and safeguards')
@@ -98,33 +98,33 @@ def build():
         p('S = E^0.60 x P^0.20 x V^0.15 x C^0.05','Code'),
         table(['DEFAULT BAND','READING'],[['PREFER: 80-100','More favorable evidence; still review scope and suitability.'],['CONDITIONAL: 60-&lt;80','Review mitigations, supplier commitments and evidence gaps.'],['VERIFY','Confirm material reachability, consequence, threat or firmware evidence; a provisional range is shown.'],['AVOID: &lt;60, or a gate','A numeric band or a disqualifying gate triggers this result.']],[157,342]),Spacer(1,8),
         p('Reachability is read per weakness','H2'),
-        p('T is the strongest of KEV, LEV and EPSS, floored for the equipment\'s service life by how the flaw is reached (wormable .50, other network .30, local .15, physical .05); I is the CVSS base score / 10. A reaches 1 only where the flaw\'s own CVSS attack vector fits the answer: a reachable service settles a network or adjacent flaw; a local or physical one also needs execution or contact, so it stays a range. A verified block is 0. Network context is recorded, never scored. H uses credible OT consequences, not CVSS/10; controls change A rather than patching U.'),
+        p('T is the strongest of KEV, LEV and EPSS, floored for the equipment\'s service life by how the flaw is reached (wormable .50, other network .30, local .15, physical .05); I is the CVSS base score / 10. A reaches 1 only where the flaw\'s own CVSS attack vector fits the answer: a reachable service settles a network or adjacent flaw; a local or physical one also needs execution or contact, so it stays a range. A verified block is 0. A direct Internet, vendor remote or IT-OT connection raises the T floor on network-reachable flaws; direct Internet also rules out PREFER. Other positions are context. H uses credible OT consequences, not CVSS/10; controls change A rather than patching U.'),
         p('R = min(1, Z1 + .20 Z2 + .10 Z3); E = 100(1-R). Duplicate advisories for one CVE count once. Default CVE groups do not establish independent paths. Pillars enter the product with a floor of 1; a missing non-exposure pillar keeps its weight and enters at a neutral 50. Bands read the score as displayed, to one decimal.','Small'),
         p('Gates override a score','H2'),
         p('Known exploitation, ransomware linkage, a critical likely-exploited flaw without a remedy, or configured supplier-screening evidence can force AVOID. Screening can block an unresolved product when vendor evidence is sufficient. [1]'),
         PageBreak()]
 
-    story += page('Benchmarks you can reproduce','03 / Local evaluation, 28 September 2026')
+    story += page('Benchmarks you can reproduce','03 / Local evaluation, 24 December 2026')
     story += [table(['MEASUREMENT','RESULT','WHAT IT ESTABLISHES'],[
-        ['Version-range coverage','27,193 / 28,651<br/><b>94.91%</b>','The parser can decide these range forms. It does not independently establish correct affectedness for every firmware.'],
-        ['Coverage of eligible ranges','27,193 / 28,092<br/><b>96.80%</b>','Excludes 559 ranges classified as serial-, revision- or date-dependent. Another 899 ranges remain missed.'],
+        ['Version-range coverage','28,633 / 30,133<br/><b>95.02%</b>','The parser can decide these range forms. It does not independently establish correct affectedness for every firmware.'],
+        ['Coverage of eligible ranges','28,633 / 29,574<br/><b>96.82%</b>','Excludes 559 ranges classified as serial-, revision- or date-dependent. Another 941 ranges remain missed.'],
         ['Round-trip precision','3,988 / 3,994 answered<br/><b>99.85%</b>','Returned matches include the originating advisory. Six answered queries did not; six more abstained.'],
         ['Round-trip recall','3,988 / 4,000 attempted<br/><b>99.70%</b>','The source advisory was recovered in the sampled query. Extra incorrect matches are not separately penalized.'],
         ['Hand-written buyer queries','20 / 21<br/><b>95.24%</b>','A small authored set including shorthand, typos, conflicts and abstention cases. Not an independent test set.']],[138,133,228]),Spacer(1,16),
-        p('Retained matching benchmark, measured before RT4','H2'),
+        p('How the matching benchmark works','H2'),
         p('Products are selected deterministically from the same advisory corpus used by the resolver. Query generation removes parenthetical text and punctuation, lowers case and keeps the first four words. The original order number is also supplied when present. Success means the originating advisory appears among the returned matches.'),
-        p('By method: order number 1,334/1,334; normalized name 2,617/2,623; token subset 37/37. These are sample results, not universal accuracy guarantees. The buyer-query miss is “Belden RS switches”: the matcher abstains instead of making a broad vendor-substring guess.'),
+        p('By method: order number 1,372/1,372; normalized name 2,576/2,582; token subset 40/40. These are sample results, not universal accuracy guarantees. The buyer-query miss is “Belden RS switches”: the matcher abstains instead of making a broad vendor-substring guess.'),
         note('Use the precise claim','ReTrust shows high source-advisory recovery on its internal corpus-based benchmark. Independent product/version labeling and returned-match precision are still needed before claiming general matching accuracy.'),PageBreak()]
 
     story += page('Speed and predictive limits','04 / Runtime and historical diagnostics')
     latency_rows=[[r['case'],f"{r['median_ms']:.1f} ms",f"{r['p95_ms']:.1f} ms"] for r in latency['results']]
     story += [p('Local command latency','H2'),table(['CASE','MEDIAN','P95'],latency_rows,[313,93,93]),Spacer(1,9),
-        p('20 serial fresh CLI processes per case after one warm-up; warm OS cache; stdout discarded. Wall-clock time includes Python startup. P95 uses the nearest-rank method. These are retained pre-RT4 measurements on a shared development machine, not current RT8 latency, a load test or a cross-tool benchmark.','Small'),
+        p('20 serial fresh CLI processes per case after one warm-up; warm OS cache; stdout discarded. Wall-clock time includes Python startup. P95 uses the nearest-rank method. Measured on 28 September 2026 on a shared development machine and not repeated since: not current RT9 latency, a load test or a cross-tool benchmark.','Small'),
         p(f"Environment: Python {escape(latency['python'])}; {escape(latency['cpu'])}; {latency['logical_cpus']} logical CPUs reported. Database: {latency['database_bytes']/1024/1024:.1f} MiB. Full environment details and raw summaries are in docs/benchmarks/latency.json.",'Small'),Spacer(1,10),
         p('Does a higher score predict fewer later vulnerabilities?','H2'),
-        p('The retained pre-RT4 backtest does not establish that and does not validate RT8. At a 2022-01-01 cutoff, 5,848 products are scored on pre-cutoff advisories and compared with later CVE disclosure. The diagnostic uses 1,000 seeded permutations.'),
+        p('The RT9 backtest of 24 December 2026 does not establish that. At a 2022-01-01 cutoff, 5,848 products are scored on pre-cutoff advisories and compared with later CVE disclosure. The diagnostic uses 1,000 seeded permutations.'),
         table(['COMPARISON','SPEARMAN RHO'],[['Score vs later CVE count, pooled',f"{bt['rho_score_vs_future_cves']:+.3f}"],[f"Within vendor, {matched['products']:,} products",f"{matched['rho_within_vendor']:+.3f}"],['Within vendor, excluding Siemens',f"{matched['rho_excluding_largest_vendor']:+.3f}"]],[362,137]),Spacer(1,12),
-        p('The positive association weakens when vendor effects are controlled. This is consistent with disclosure and research-exposure effects; it does not prove a causal explanation. Only two products across two vendors qualify for the later-KEV outcome, too few for an exploitation-rate claim.'),
+        p('The associations are weak and change sign without Siemens, whose advisories bundle hundreds of upstream CVEs. They do not show that the score predicts later disclosure. Only two products across two vendors qualify for the later-KEV outcome, too few for an exploitation-rate claim.'),
         note('A defensible boundary','Use the score to organize current evidence and questions. This backtest does not validate the score as a predictor of real-world compromise.'),PageBreak()]
 
     story += page('How it compares with other tools','05 / Capability comparison, not a performance contest')
@@ -143,7 +143,7 @@ def build():
     shot=ROOT/'docs/assets/workspace-comparison.png'
     if shot.exists():
         im=Image(str(shot)); im.drawHeight=im.imageHeight*499/im.imageWidth; im.drawWidth=499
-        story += [im,Spacer(1,9),p('Actual local RT8 browser capture. Without the site and firmware evidence, ungated candidates require verification rather than receiving a completed recommendation.','Small')]
+        story += [im,Spacer(1,9),p('Actual browser capture, 24 December 2026. The blocked product shows its reason instead of a number; the others need site answers before a verdict.','Small')]
     story += [p('1. Start with the requisition. Enter an order number or vendor/model and, where known, firmware. Verify that the resolved product is the intended variant.'),
         p('2. Read the deciding evidence. Purchase blockers force AVOID. Otherwise missing attack access, credible OT consequence or firmware applicability produces VERIFY, a provisional range and specific checks.'),
         p('3. Resolve the checks with a network owner, operations engineer and supplier. Weight sensitivity is deferred while material evidence is missing. When inputs are resolved, it tests how much the result depends on weights.'),
@@ -155,13 +155,13 @@ def build():
         p('Setup needs network access to obtain sources. Once populated, assessments run locally. The browser workspace defaults to 127.0.0.1:8765. The core package requires Python 3.10+ and no third-party Python runtime packages; some setup, signature and screenshot commands use external tools.'),
         p('Reproduce the measurements','H2'),
         p('python3 -m retrust.cli eval --sample 4000 --json eval.json<br/>python3 -m retrust.cli backtest --permutations 1000<br/>python3 -m pytest -q<br/>bash scripts/smoke.sh','Code'),
-        p('Local verification on 28 October 2026: 1,091 automated tests passed on Windows and 1,086 on Linux; 94 of 94 real-data smoke checks passed. These cover command workflows, HTTP routes, parsing, output and regression cases, including guards against injection, SSRF and decompression-bomb inputs. They do not constitute an independent security audit.'),
+        p('Local verification on 24 December 2026: 1,222 automated tests and 97 of 98 real-data smoke checks passed on Linux. These cover command workflows, HTTP routes, parsing, output and regression cases, including guards against injection, SSRF and decompression-bomb inputs. They do not constitute an independent security audit.'),
         p('Know the remaining gaps','H2'),
         p('<b>Evidence coverage:</b> absent advisories, missing certification or uncertain ranges are not proof of safety. Family-level queries can collect several variants; prefer precise identifiers.'),
         p('<b>Scoring:</b> weights and gates encode a review policy. Certification may be vendor-level, screening requires scope confirmation, and raw disclosure volume is not a risk ground truth.'),
         p('<b>Operations:</b> the local web UI has no multi-user authentication or enterprise case-management workflow, but it is read-only and answers GET requests only, exposing none of the commands that fetch data or change the index. Preserve provenance and snapshots, confirm advisory origin with verify (--strict in a pipeline), review source freshness with doctor, and recheck supplier evidence before a decision.'),
         p('<b>Next validation:</b> build an independently labeled product/version set, measure extra matches and abstention quality, record buyer usability results, and evaluate outcomes across vendors and time.'),
-        note('Reproducibility record',f"Benchmark data captured locally on 28 September 2026. SQLite SHA-256:<br/><font face='Courier' size='7.7'>{latency['database_sha256']}</font><br/>Benchmark JSON/text and this PDF builder are retained in the repository."),PageBreak()]
+        note('Reproducibility record',f"Benchmark data captured locally on 24 December 2026. SQLite SHA-256:<br/><font face='Courier' size='7.7'>5f91b733a6964219f41666eae71942b98a149382e6cd0f2db2e71e916f0cc1c9</font><br/>Benchmark JSON/text and this PDF builder are retained in the repository."),PageBreak()]
 
     story += page('Sources and evidence record','08 / References')
     sources=[

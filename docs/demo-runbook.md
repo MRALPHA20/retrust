@@ -19,7 +19,7 @@ Open **http://127.0.0.1:8765/demo** for the guided walkthrough, or start on the
 home page at **http://127.0.0.1:8765/**. The browser uses the same scoring code
 as the CLI. Its assessments need no network once the inputs are on disk.
 
-## A five-minute presentation
+## An eight-minute presentation
 
 ### 1. The question (30 seconds)
 
@@ -29,17 +29,18 @@ loaded database, rather than a slide or a fixed example.
 
 ### 2. Identify the hardware (one minute)
 
-Search for `6ES7518-4AX00-1AB0`. Open the result and add the firmware version
-under **Edit product, firmware, or network exposure**. Explain that the order number is
+Start typing a name such as `hik` to show the suggestions, then search for
+`6ES7518-4AX00-1AB0`. Open the result and add the firmware version
+under **Your site**. Explain that the order number is
 a procurement identifier and the firmware narrows the affected ranges.
 
-Alternatively, use **Assess a product** and enter the order number directly.
+If a product is not found, the page offers close matches and a form to enter it by hand.
 A conflicting product name is refused rather than silently ignored.
 
 ### 3. Explain the evidence (one minute)
 
-On `/demo`, step 2 is **Assess Siemens SIMATIC IPC477E Pro** -- open that.
-(The ABB AC 800M below is reached from step 3's **Open example comparison**,
+On `/demo`, step 2 is **Check the Siemens SIMATIC IPC477E Pro** -- open that.
+(The ABB AC 800M below is reached from step 3's **Open the example comparison**,
 or from the CLI line in this step; `/demo` has no ABB example of its own.)
 Walk through the four scored parts -- exposure
 safety, available fixes, vendor security practices and certification evidence --
@@ -58,7 +59,7 @@ python3 -m retrust.cli score --vendor ABB --product 'AC 800M'
 
 ```
   ABB AC 800M
-  VERIFY  ·  71.6–87.7/100 (provisional range)
+  VERIFY  ·  a range from about 70 to the high 80s
 
   WHAT TO CHECK NEXT ─────────────────────────────────────────────────────────
   - Answer "Attack reachability (A)" and "Exploitation prerequisites" --
@@ -69,13 +70,15 @@ python3 -m retrust.cli score --vendor ABB --product 'AC 800M'
   - Answer "Is the firmware you are getting already fixed?" -- and give the
   exact firmware version (CVE-2020-8472, CVE-2020-8473, CVE-2020-8478 and 7
   more)
-  - Answer "Network exposure" -- recorded as context, and needed before a
-  verdict is given
+  - Answer "Network exposure" -- a route in from outside lowers the
+  score, and the answer is needed before a verdict is given
 ```
 
 Network context (isolated, IT–OT or Internet–OT) is required before a banded
-verdict is possible, but it is context only and never moves the number: this
-product scores 71.6–87.7 whether you declare isolated, IT–OT or Internet–OT.
+verdict is possible. Isolated and OT-only give the same range, because isolation is
+not a discount. IT–OT, vendor remote access and Internet–OT lower the score of a
+product with network-reachable flaws, in that order, and Internet–OT rules out
+PREFER.
 Reachability is read from each weakness's own CVSS attack vector and narrowed
 only by what the operator has verified. Reporting the affected service as
 reachable settles a network or adjacent flaw; for a local or physical one it
@@ -92,7 +95,7 @@ python3 -m retrust.cli score --vendor ABB --product 'AC 800M' \
 
 ```
   ABB AC 800M
-  CONDITIONAL  ·  73.9/100
+  CONDITIONAL  ·  in the low 70s
 ```
 
 with this note attached:
@@ -102,21 +105,48 @@ with this note attached:
   attack reachability: Reachable; exploitation prerequisites: Satisfied or not
   required; operational consequence: Major loss of process control; firmware
   remediation: Confirmed affected — not remediated. On the published evidence
-  alone this product is VERIFY, 70.1-87.7/100. Retain supporting evidence for
+  alone this product is VERIFY, [range]/100. Retain supporting evidence for
   each answer before procurement.
 ```
 
-Then run the same answers against Moxa EDS-405A: CONDITIONAL 60.5. Moxa has
-shipped every fix (patch availability 100 against ABB's 52) and still lands
-14.5 points lower, because its flaws are worse -- CVSS 9.8s against ABB's 8.4.
+Then run the same answers against Moxa EDS-405A: AVOID, in the mid 20s. Moxa has
+shipped every fix (patch availability 100) and still lands far lower, because its
+flaws are worse -- CVSS 9.8s that need no login, against ABB's local ones.
 A complete patch record cannot buy back dangerous flaws.
 
 Presenter note: that attribution note is the feature, not an apology -- read
 it aloud. The tool reaches a verdict only on the operator's answers, says
 which answers, and keeps the published-evidence range in view. The same
-questions appear on the score page's edit panel.
+questions appear under **Your site** on the result page.
 
-### 4. Compare candidates (one minute)
+### 4. Show a blocker, and firmware that clears it (one minute)
+
+```bash
+python3 -m retrust.cli score --vendor Siemens \
+  --product 'SIMATIC HMI MTP1000 Unified Comfort Panel' --version 20.0
+```
+
+AVOID, shown as **Blocked** in the browser with the reason beside it: a flaw in this firmware is in CISA's list of known exploited
+vulnerabilities, so no score can rescue it. Run it again with
+`--version 21.0.2.1`. The blocker is gone, and the result asks for the site
+answers instead. The product did not change; the firmware on the order did.
+
+### 5. Plan a purchase (two minutes)
+
+Open **Plan a purchase** and choose **Try the example plant**, or run:
+
+```bash
+python3 -m retrust.cli plan examples/plant.csv --clauses
+```
+
+Seven purchase lines, five vendors, 49 devices. Start with the
+firmware column: that is what to write in the order. Then show the shared flaws:
+each column is one published flaw, and some cross vendors because they use the
+same library. Say that this list was chosen to show it: in random lists most
+shared flaws are within one vendor. Say what it does not show: a shared flaw is not proof that one
+attack path reaches every device.
+
+### 6. Compare products (one minute)
 
 Open the guided demo's comparison. Order number, vendor, model, and firmware each have their
 own field; edit the shortlist without learning command syntax. Known-exploited
@@ -128,21 +158,21 @@ The supplied demo includes different equipment classes to show different
 assessment outcomes. It is **not a list of functionally interchangeable
 products**. Use equivalent candidates for an actual procurement decision.
 
-### 5. Take the result away (one minute)
+### 7. Take the result away (one minute)
 
-On a comparison, use **Download comparison report**, **Download comparison JSON**,
-or **Download comparison CSV** to retain the full shortlist and its original
+On a comparison, use **Download report**, **Download spreadsheet (CSV)** or
+**Download data (JSON)** to retain the full shortlist and its original
 queries. The report includes evidence and provenance; CSV is ready for spreadsheet
 review. Downloads recompute against the current local index.
 
 On an assessment, use **Download report** for a self-contained HTML document
-or **Technical data (JSON)** for the structured evidence. A verdict reached through
+or **Download data (JSON)** for the structured evidence. A verdict reached through
 operator answers carries them into the record: JSON and CSV exports include an
 "assertions" field, so the file shows what was asserted rather than verified.
-Open **Prepare supplier questions** to produce the RFQ annex, then follow the
-plain-text link for copying into a requisition.
+Open the **Supplier questions** tab for a plain message to copy to the supplier,
+or download it as a text file.
 
-### 6. State the limits (30 seconds)
+### 8. State the limits (30 seconds)
 
 The tool evaluates public evidence. It does not certify safety, scan a plant,
 or establish that a product without advisories is secure. Unresolved products
@@ -158,7 +188,7 @@ Keep these distinctions in the presentation.
 
 - Run `python3 -m pytest -q` and `python3 -m retrust.cli doctor`. On the
   shipped snapshot doctor reports every feed ok -- KEV, EPSS, EPSS history,
-  screening lists and certifications were all refreshed on 20 October 2026, so
+  screening lists and certifications were all refreshed on 24 December 2026, so
   there is no staleness warning to explain away and nothing to refresh. Still
   run it: it is the one command that tells you what the next verdict rests on,
   and feeds age, so check it again on the day.
@@ -169,7 +199,7 @@ Keep these distinctions in the presentation.
   explicit `--fail-on` wins identically in both modes.
 - If doctor does report a stale feed by then, refresh before the event, then
   verify the corpus with `python3 -m retrust.cli verify` and review its
-  signature status. On this snapshot it reports 3,937 verified, 0 failed. Add
+  signature status. On this snapshot it reports 4,066 verified, 0 failed. Add
   `--strict` to make "not established" (no keyring, no shipped digest) a
   failure rather than a silent pass, so a signer you have not actually
   confirmed cannot slip through before the event.
@@ -202,7 +232,7 @@ Enough to know if you last presented an earlier build.
   evidence.
 - **The selected firmware is checked.** A published patch alone does not clear
   a KEV blocker. Affected or unresolved firmware still reads AVOID, including
-  the HTTPS-only S7-1500 example that previously read VERIFY under RT4. Show the
+  the Siemens MTP1000 panel at firmware 20.0. Show the
   assessor the fixed firmware version and supporting evidence; do not present
   vendor patch availability as proof that this device is fixed.
 - **A claimed fix has to name a firmware.** `--remediation applied` and
@@ -221,7 +251,7 @@ Enough to know if you last presented an earlier build.
   which means "this firmware IS affected" -- so the proof of affectedness
   licensed the claim of patchedness, and the product above read PREFER 99.2
   with internet exposure, safety consequence and confirmed affectedness all
-  declared. It now reads `VERIFY · 6.3–99.2/100`.
+  declared. It now reads VERIFY with a wide range.
 - **Ranking puts AVOID below VERIFY.** A disqualified part cannot outrank one
   that merely still needs checks: PREFER, CONDITIONAL, VERIFY, AVOID, NOT
   ASSESSED.
@@ -238,13 +268,20 @@ Enough to know if you last presented an earlier build.
   question stays open; the prerequisites answer still settles any vector, and a
   verified block still rules a flaw out. Previously a flaw needing hands on the
   cabinet resolved to fully reachable on the network answer alone.
-- **Network topology is context only.** It is required before a verdict can
-  band, it is recorded in the report and the exports, and it never moves the
-  score. The pillar table says "context only" in the influence column.
-- **Feeds refreshed 20 October 2026.** KEV 1,748 entries, EPSS 12,031 scores,
-  68 history snapshots and 12,045 LEV estimates; doctor reports every feed ok.
-  Corpus counts are unchanged, and the scores moved only slightly -- ABB AC
-  800M went from 68.2 to 68.0 at its floor.
+- **An Internet-facing device scores lower (RT9).** Direct Internet raises the
+  threat on network-reachable flaws, rules out PREFER, and means AVOID while a
+  critical no-login flaw is open. Vendor remote access and an IT–OT link lower the
+  score by less. Isolated and OT-only are context, and
+  the pillar table says so in the influence column.
+- **An upgrade no longer lowers the score (RT9).** Patch and vendor evidence is
+  read from the product's whole record; only exposure depends on the firmware.
+- **All data refreshed 24 December 2026.** 4,066 advisories (newest published 17
+  December), KEV 1,867 entries and EPSS 12,845 scores (both published 23
+  December), 70 history snapshots and 12,814 LEV estimates. Since 3 November the
+  corpus gained 72 advisories and 113 products changed verdict. Siemens SIMATIC
+  S7-1500 at firmware 3.1.6 is no longer gated: on 15 December the notice behind
+  that gate gained a fix for the S7-1500 TM MFP module (from version 1.1.1), so it
+  now reads VERIFY. Use the MTP1000 panel at firmware 20.0 to show a gate.
 
 Earlier reliability work still stands: remediation is indexed by affected
 product including CSAF product-group scopes, so a fix for another variant does
@@ -258,11 +295,7 @@ using the exploitation-history demonstration.
 
 ## Documentation and benchmark snapshot
 
-The [PDF overview](ReTrust-Guide.pdf), [benchmark report](benchmark-report.md) and
-[tool comparison](tool-comparison.md) were refreshed on 28 September 2026; the
-benchmark report's accuracy and coverage figures were re-checked unchanged on
-20 October 2026 under the RT4 scoring model, after the feed refresh of the same
-day. The historical diagnostic was re-run on the refreshed data and is also
-unchanged, because it scores on a 2022-01-01 cutoff.
-Benchmark JSON/text is retained in `docs/benchmarks/`. The nine-page PDF was
-rendered and every page inspected for layout, readability and overflow.
+The [PDF overview](ReTrust-Guide.pdf) and the [benchmark report](benchmark-report.md)
+were refreshed on 24 December 2026 from the data fetched that day, under RT9. The
+command timings and the [tool comparison](tool-comparison.md) are from 28 September
+2026 and were not repeated. The raw results are in `docs/benchmarks/`.

@@ -72,7 +72,7 @@ Because the build runs `setup --force` and `lev --update`, it refetches the
 whole advisory corpus and 68 EPSS snapshots — tens of minutes on the free plan,
 and a slow deploy is expected rather than a hang. It also means the live index
 is rebuilt from current sources on every deploy, so hosted figures can differ
-from the ones in these docs. Inspect source dates on **Data & methodology**
+from the ones in these docs. Inspect source dates on **How it works**
 after deploying. Before a presentation, prefer a local snapshot: same numbers,
 no cold start.
 
@@ -150,7 +150,7 @@ Both sections above are records of what was true on their date, not current
 figures. The feed counts in particular keep moving — 67 snapshots and 12,003
 estimates then, 68 and 12,045 locally on 20 October 2026 — so read them as the
 evidence that the deploy worked, and take live numbers from `retrust doctor`
-or **Data & methodology** instead.
+or **How it works** instead.
 
 The deployment uses the private GitHub repository; publishing the app did not
 change the repository visibility. Detailed live-check results and the homepage

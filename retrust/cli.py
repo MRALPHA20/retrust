@@ -63,12 +63,12 @@ class _Command:
 
 
 alternatives, appetites, backtest, batch, bootstrap, cvelookup, diff, doctor, \
-    evaluate, integrity, lev, questions, screenshot, sensitivity, serve, shell, \
+    evaluate, integrity, lev, plan, questions, screenshot, sensitivity, serve, shell, \
     snapshot, ssvc, timeline, vex = (
         _Command(name) for name in
         ("alternatives", "appetites", "backtest", "batch", "bootstrap",
          "cvelookup", "diff", "doctor", "evaluate", "integrity", "lev",
-         "questions", "screenshot", "sensitivity", "serve", "shell",
+         "plan", "questions", "screenshot", "sensitivity", "serve", "shell",
          "snapshot", "ssvc", "timeline", "vex"))
 
 DEFAULT_DB = "data/retrust.db"
@@ -89,7 +89,7 @@ def _owner_inputs(args):
 
 def _open(path):
     if not Path(path).exists():
-        sys.exit(f"No index at {path}. Run:  retrust ingest --csaf <dir>")
+        sys.exit(f"No index at {path}. Run:  retrust setup   (or retrust ingest --csaf <dir>)")
     try:
         connection = index.connect(path)
         connection.execute("SELECT COUNT(*) FROM advisory").fetchone()
@@ -156,13 +156,13 @@ def _assess(connection, vendor, product, version, order_number, label=None, cont
         return assessment, resolution, findings
 
     broad = match.findings(connection, resolution) if version else findings
-    # Every published range excludes this firmware. The scorer keeps these,
-    # marked, so the product's record is still measured; the shown findings
-    # stay empty because none of them applies.
-    scored = findings or [dataclasses.replace(f, outside_range=True, version_supplied=True)
-                          for f in broad]
-    if not findings and scored:
-        advisories = {f.advisory_id for f in scored}
+    # The scorer gets the product's whole record. Flaws this firmware is
+    # outside of are marked: they never reach exposure, but how the vendor
+    # handled them still measures its patch and disclosure practice.
+    current = {(f.cve, f.advisory_id) for f in findings}
+    scored = findings + [dataclasses.replace(f, outside_range=True, version_supplied=True)
+                         for f in broad if (f.cve, f.advisory_id) not in current]
+    advisories = {f.advisory_id for f in scored}
     assessment = score.assess(label, scored, advisories,
                               weights=context.get("weights"),
                               bands=context.get("bands"),
@@ -438,7 +438,7 @@ def cmd_compare(args):
                          [parts[0]] + [p or None for p in parts[1:4]]))
         scored.append((_assess(connection, query["vendor"], query.get("product"),
                                query.get("version"), query.get("order_number"),
-                               context=context), query))
+                               context=context, **_owner_inputs(args)), query))
 
     # One ranking for every surface; score.VERDICT_RANK carries the reasoning.
     scored.sort(key=_best_first(lambda s: s[0][0]))
@@ -449,7 +449,8 @@ def cmd_compare(args):
         for assessment, _, _ in blocks:
             if inputs := getattr(assessment, "inputs", None):
                 stabilities[assessment.product] = sensitivity.stability(
-                    *inputs, samples=args.samples, bands=context["bands"])
+                    *inputs, samples=args.samples, bands=context["bands"],
+                    **_owner_inputs(args))
 
     quiet = args.json == "-"
     if not quiet:
@@ -647,6 +648,35 @@ def cmd_batch(args):
     return code
 
 
+def cmd_plan(args):
+    """Firmware to order for a purchase list, and the flaws its products share."""
+    connection = _open(args.db)
+    context = _context(config_path=args.config)
+    rows = batch.read_candidates(args.input)
+    try:
+        result = plan.build(connection, rows, lambda row: _assess(
+            connection, row["vendor"], row["product"], row["version"], row["order_number"],
+            context=context, **_owner_inputs(row)))
+    except ValueError as error:
+        raise SystemExit(f"{args.input}: {error}")
+    provenance = index.provenance(connection)
+    if args.json != "-":
+        print(plan.format_report(result, with_clauses=args.clauses))
+    if args.json:
+        payload = {**plan.to_dict(result), "provenance": provenance}
+        if args.json == "-":
+            print(batch.dumps(payload))
+        else:
+            Path(args.json).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.json).write_text(batch.dumps(payload), encoding="utf-8")
+            print(f"\n  JSON  {args.json}")
+    if args.html:
+        _write_html(args.html, report.render_plan(
+            plan.render_body(result), plan.CSS, provenance=provenance,
+            weights=context["weights"], config_source=context["config_source"]))
+    return 0
+
+
 # Chosen so the demo spans every outcome the tool can produce -- PREFER,
 # CONDITIONAL, a scored AVOID, a gated AVOID and a screened one -- and so the
 # two that carry a band label sit far enough inside it to survive a data
@@ -659,7 +689,7 @@ DEMO_CANDIDATES = [
     ("Schneider Electric", "Modicon M340", None, None),
     ("Rockwell Automation", "ControlLogix", None, None),
     ("Moxa", "EDS-405A", None, None),
-    ("Siemens", "SIMATIC S7-1500", "3.1.6", None),
+    ("Siemens", "SIMATIC HMI MTP1000 Unified Comfort Panel", "20.0", None),
     ("Hikvision", "IP Camera", None, None),
 ]
 
@@ -848,11 +878,15 @@ def cmd_backtest(args):
 def cmd_refresh(args):
     """Fetch the supplementary sources that are not part of the CSAF corpus."""
     print("Refreshing certification lists (ISASecure, Common Criteria) ...")
-    for key, value in certification.refresh(args.data).items():
+    schemes = certification.refresh(args.data)
+    for key, value in schemes.items():
         print(f"  {key:<22} {value}")
+    index.record_lists(args.db, schemes)
     print("\nRefreshing the Consolidated Screening List (~17 MB) ...")
-    for key, value in supplychain.refresh(args.data).items():
+    screening = supplychain.refresh(args.data)
+    for key, value in screening.items():
         print(f"  {key:<22} {value}")
+    index.record_lists(args.db, screened=screening.get("entities"))
     return 0
 
 
@@ -931,20 +965,37 @@ def _shell_actions(connection, context, args):
             print(search.format_vendors(vendors, query, lead="Vendors matching that:"))
         return None
 
+    def _ask_site(reader):
+        """The same site questions the browser asks.
+
+        Blank leaves one unknown, and a blank network answer skips the rest:
+        without it no verdict is possible, so the others could not decide one.
+        """
+        site = {}
+        for field, question, table in (
+                ("network_exposure", "Network exposure", score.NETWORK_EXPOSURES),
+                ("interface", "Can an attacker reach the weakness", score.INTERFACES),
+                ("prerequisites", "Can an attacker meet what it needs", score.PREREQUISITES),
+                ("consequence", "What would a compromise cost", score.CONSEQUENCES),
+                ("remediation", "Is this firmware already fixed", score.REMEDIATIONS)):
+            choices = [key for key in table if key != "unknown"]
+            print(f"  {', '.join(choices)}")
+            answer = shell.ask(f"{question} (optional, blank if unknown)", reader=reader)
+            if answer is shell.CANCELLED or (not answer and field == "network_exposure"):
+                break
+            answer = (answer or "").strip().lower()
+            if answer in choices:
+                site[field] = answer
+            elif answer:
+                print(f"Not one of the choices; leaving {field.replace('_', ' ')} unknown.")
+        return site
+
     def do_score(result, reader):
         if not (asked := _ask_product(reader)):
             return None
         vendor, product, version = asked
-        network = shell.ask("Network exposure (optional: isolated, it_ot, internet_ot)",
-                            reader=reader)
-        if network is shell.CANCELLED:
-            network = None
-        elif network:
-            network = network.strip().lower()
-            if network not in score.NETWORK_EXPOSURES:
-                print("Choose isolated, it_ot, or internet_ot; leaving it out of the score.")
-                network = None
-        return score_result(vendor, product, version, network_exposure=network)
+        site = _ask_site(reader)
+        return score_result(vendor, product, version, site=site)
 
     def do_order(result, reader):
         number = shell.ask("Manufacturer order number", required=True, reader=reader)
@@ -953,26 +1004,18 @@ def _shell_actions(connection, context, args):
         version = shell.ask("Firmware version (optional)", reader=reader)
         if version is shell.CANCELLED:
             return None
-        network = shell.ask("Network exposure (optional: isolated, it_ot, internet_ot)",
-                            reader=reader)
-        if network is shell.CANCELLED:
-            network = None
-        elif network:
-            network = network.strip().lower()
-            if network not in score.NETWORK_EXPOSURES:
-                print("Choose isolated, it_ot, or internet_ot; leaving it out of the score.")
-                network = None
-        return score_result(None, None, version, number, network)
+        site = _ask_site(reader)
+        return score_result(None, None, version, number, site)
 
-    def score_result(vendor, product, version, order_number=None, network_exposure=None):
+    def score_result(vendor, product, version, order_number=None, site=None):
+        site = site or {}
         parts = ["score", "--order-number", order_number] if order_number else [
             "score", "--vendor", vendor, "--product", product]
         shell.echo_command(parts + (["--version", version] if version else [])
-                           + (["--network-exposure", network_exposure]
-                              if network_exposure else []))
+                           + [part for field, value in site.items()
+                              for part in ("--" + field.replace("_", "-"), value)])
         assessment, resolution, findings = _assess(
-            connection, vendor, product, version, order_number, context=context,
-            network_exposure=network_exposure)
+            connection, vendor, product, version, order_number, context=context, **site)
         print(_render_one(assessment, resolution, findings))
         if not resolution.resolved:
             print()
@@ -1952,7 +1995,7 @@ def build_parser():
         worst case silently."""
         parser.add_argument("--network-exposure",
                             choices=list(score.NETWORK_EXPOSURES),
-                            help="where the equipment sits; recorded as context and never scored, but an unanswered one still requires verification")
+                            help="where the equipment sits; internet_ot, remote_vendor and it_ot lower the score, in that order, and internet_ot rules out PREFER; the others are context, and an unanswered one still requires verification")
         parser.add_argument("--consequence",
                             choices=list(exposure.CONSEQUENCES),
                             help="what a compromise would cost this process: "
@@ -1992,6 +2035,8 @@ def build_parser():
     p.add_argument("--html", help="also write an HTML report here")
     p.add_argument("--json", metavar="FILE",
                    help='write the ranking as JSON; "-" for stdout')
+    # One site for the whole shortlist: the same answers apply to each candidate.
+    _owner_args(p)
     _scoring_args(p)
     p.set_defaults(func=cmd_compare)
 
@@ -2009,6 +2054,15 @@ def build_parser():
     p.add_argument("--html", help="write an HTML report here")
     _scoring_args(p, samples=200, fail_on="avoid")
     p.set_defaults(func=cmd_batch)
+
+    p = sub.add_parser("plan", help="firmware to order for a purchase list, and shared flaws")
+    p.add_argument("input", help="CSV or JSON purchase list; quantity and zone columns are optional")
+    p.add_argument("--clauses", action="store_true",
+                   help="add order wording for each line")
+    p.add_argument("--json", help="write the plan as JSON here, or - for stdout only")
+    p.add_argument("--html", help="write the plan as an HTML page here")
+    p.add_argument("--config", help="scoring configuration file")
+    p.set_defaults(func=cmd_plan)
 
     p = sub.add_parser("screenshot", help="render an HTML report to PNG")
     p.add_argument("input", help="HTML report to capture")

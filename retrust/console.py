@@ -116,7 +116,7 @@ def pillar_line(pillar):
 
 def welcome(tag="OT procurement intelligence", rows=()):
     lines = [paint("  ReTrust", "title") + paint("  /  " + tag, "accent"),
-             paint("  Evidence before commitment.", "label"),
+             paint("  Check industrial equipment before you buy it.", "label"),
              paint("  " + "─" * (terminal_width() - 2), "rule")]
     for name, reading in rows:
         # Never split a token: a --db path cut in two cannot be copied back.
@@ -236,10 +236,11 @@ START = """\
   retrust shell             the menu, and no flags to learn
   retrust search S7-1500
   retrust score --vendor Siemens --product "SIMATIC S7-1500" --version 3.1.6
-  retrust compare --candidate "Siemens|SIMATIC IPC477E Pro" --candidate "Moxa|EDS-405A"
-  retrust batch candidates.csv --html review.html"""
+  retrust batch candidates.csv --html review.html
+  retrust plan examples/plant.csv --html plan.html"""
 BUILD = """\
   Build one and every command after it runs offline.
+  retrust setup            fetch every public source and build it
   retrust ingest --csaf <directory of CSAF JSON files>
   retrust snapshot --restore retrust-snapshot.zip  (a pinned bundle instead)"""
 REFERENCE = """\

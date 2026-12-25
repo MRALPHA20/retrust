@@ -88,21 +88,21 @@ ol.qs pre{margin:1.5mm 0 0;font-size:8.2pt;padding:2.5mm 3mm}
 </style>
 
 <div class="plate">
-  <h1>ReTrust</h1><p><b>RT8 update, 28 October 2026:</b> A named firmware outside every published affected range is now scored, at exposure 100, rather than given the evidence-free range, and verdict bands read the score as displayed. Since RT7, threat evidence is floored for the equipment's
+  <h1>ReTrust</h1><p><b>RT9 update, 24 December 2026:</b> Equipment with a route in from outside scores lower, equipment directly on the Internet can never be PREFER, and newer firmware that only removes flaws no longer scores worse. Since RT8, a named firmware outside every published affected range is now scored, at exposure 100, rather than given the evidence-free range, and verdict bands read the score as displayed. Since RT7, threat evidence is floored for the equipment's
 service life by how each flaw is reached, and CVSS severity scales each flaw's
 contribution, so an unexploited-today critical flaw is no longer scored as harmless.
 Attack reachability is read from each
 weakness's own CVSS attack vector and the conditions it demands; where the equipment sits on the
-network is recorded as context and never moves the score.
+network otherwise is recorded as context and does not move the score.
 Unknown reachability, OT consequences or firmware status produces VERIFY and a
 provisional range. The current formula is Z=T×I×A×H×U, R=min(1,Z1+.20Z2+.10Z3),
 E=100(1−R), S=E^.60×P^.20×V^.15×C^.05. Historical benchmark measurements below
-predate RT8. See <a href="explainers/scoring.html">the current scoring explanation</a>.</p>
+predate RT9. See <a href="explainers/scoring.html">the current scoring explanation</a>.</p>
   <p class="sub">Score OT hardware for cyber risk before you buy it.</p>
   <dl>
     <dt>Guide</dt><dd>How it works, how to run it, how to use it</dd>
     <dt>Version</dt><dd>0.1.0 &middot; Apache-2.0 &middot; Python 3.10+</dd>
-    <dt>Corpus</dt><dd>3,937 CISA OT advisories &middot; 28,951 product entries &middot; 814 vendors</dd>
+    <dt>Corpus</dt><dd>4,066 CISA OT advisories &middot; 30,435 product entries &middot; 850 vendors</dd>
   </dl>
 </div>
 
@@ -123,10 +123,10 @@ $ python3 -m retrust.cli setup</pre></li>
 $ retrust compare --candidate "ABB|AC 800M" --candidate "Moxa|EDS-405A"</pre></li>
   </ol>
   <p class="qs-alt"><b>Would rather be asked than type flags?</b>
-     <code>retrust shell</code> gives you a menu covering everything here, prints
+     <code>retrust shell</code> gives you a menu for everyday checks, prints
      the equivalent command each time, and saves the result as HTML, JSON or CSV
      when you are done. <b>Prefer a browser?</b> <code>retrust serve</code> puts
-     search, scoring, comparison, alternatives and vendor profiles on
+     search, scoring, comparison, purchase planning, alternatives and vendor profiles on
      <code>127.0.0.1:8765</code>, local to your machine and read-only.</p>
   <table class="qs-legend">
     <tr>
@@ -150,20 +150,20 @@ reproducible and a demonstration never depends on the network.</p>
 
 <h3>Why order numbers, and not CPE</h3>
 
-<p>Measured across all 28,951 product entries in CISA's OT advisory corpus:</p>
+<p>Measured across all 30,435 product entries in CISA's OT advisory corpus:</p>
 
 <table>
   <thead><tr><th>Identifier on the product entry</th><th>Entries</th><th>Share</th></tr></thead>
   <tbody>
-    <tr><td><b>CPE</b></td><td class="n">60</td><td class="n">0.21%</td></tr>
-    <tr><td>Order number the advisory declares</td><td class="n">8,211</td><td class="n">28.36%</td></tr>
-    <tr><td>Order number ReTrust recovers from the product name</td><td class="n">1,364</td><td class="n">4.71%</td></tr>
-    <tr><td><b>Order number, either</b> &mdash; what ReTrust keys on</td><td class="n">9,575</td><td class="n">33.07%</td></tr>
-    <tr><td>Vendor name</td><td class="n">28,947</td><td class="n">99.99%</td></tr>
+    <tr><td><b>CPE</b></td><td class="n">60</td><td class="n">0.20%</td></tr>
+    <tr><td>Order number the advisory declares</td><td class="n">8,933</td><td class="n">29.35%</td></tr>
+    <tr><td>Order number ReTrust recovers from the product name</td><td class="n">1,365</td><td class="n">4.48%</td></tr>
+    <tr><td><b>Order number, either</b> &mdash; what ReTrust keys on</td><td class="n">10,298</td><td class="n">33.84%</td></tr>
+    <tr><td>Vendor name</td><td class="n">30,431</td><td class="n">99.99%</td></tr>
   </tbody>
 </table>
 
-<p>Declared order numbers are about 137 times more available than CPE in this corpus. This motivates the identifier strategy; it does not measure competing tools. Run <code>retrust eval</code> to reproduce it.</p>
+<p>Declared order numbers are about 149 times more available than CPE in this corpus. This motivates the identifier strategy; it does not measure competing tools. Run <code>retrust eval</code> to reproduce it.</p>
 
 <h2>2 &nbsp; How it works</h2>
 
@@ -230,7 +230,7 @@ so abstention is a feature rather than a failure.</p>
     <tr><td>Patch availability</td><td class="n">0.20</td><td>a fix, a workaround, or nothing</td></tr>
     <tr><td>Vendor practice</td><td class="n">0.15</td><td>own CSAF feed, and advisory completeness</td></tr>
     <tr><td>Certification</td><td class="n">0.05</td><td>IEC 62443 (ISASecure) and Common Criteria</td></tr>
-    <tr><td>Network access</td><td class="n">context only</td><td>where the equipment sits &mdash; recorded and reported, never a term in the formula</td></tr>
+    <tr><td>Network access</td><td class="n">inside exposure</td><td>an IT–OT link, vendor remote access or a direct Internet connection raises the threat on network-reachable flaws; the other positions are context</td></tr>
   </tbody>
 </table>
 
@@ -239,18 +239,17 @@ at 80 or above, <span class="v-caution">CONDITIONAL</span> at 60 or above,
 <span class="v-avoid">AVOID</span> below. If material reachability, consequence or firmware evidence remains unknown, the result is VERIFY with a provisional range; a product that cannot be resolved at all is VERIFY across the full range, headlined by its conservative low end.
 Weights and thresholds are yours to change &mdash; run <code>retrust config --init</code>.</p>
 
-<p><b>Network access &mdash; context only.</b> If where the equipment sits is not
-scored, where does attack reachability come from? From each weakness itself: its
+<p><b>Network access.</b> A direct Internet connection lowers the score, rules out
+PREFER, and means AVOID while a critical no-login flaw is open. Vendor remote access and an IT–OT link lower it by
+less. No other position is scored, so where does attack reachability come from? From each weakness itself: its
 own CVSS attack vector and the conditions it demands &mdash; privileges, user
 interaction, attack requirements &mdash; narrowed only by what you have
 <i>verified</i>, namely whether the affected service is reachable
 (<code>--interface</code>) and whether those conditions can be met
 (<code>--prerequisites</code>). The network zone is still recorded and reported,
 because it frames the decision and belongs in the record, but a zone does not
-establish that an attacker can reach one specific weakness, so it never moves
-the number: score the same product as <code>isolated</code>,
-<code>it_ot</code> or <code>internet_ot</code> and the range comes back
-identical. A verified answer about the network does count, and only as far as
+establish that an attacker can reach one specific weakness: score the same product
+as <code>isolated</code> or <code>ot_only</code> and the range comes back identical. A verified answer about the network does count, and only as far as
 the flaw allows: that the affected service is reachable settles reachability for
 a remote flaw (CVSS <span class="id">AV:N</span> or <span class="id">AV:A</span>),
 while one needing local execution or physical contact
@@ -283,13 +282,13 @@ local database. That is about 165 MB and a couple of minutes on a normal
 connection.</p>
 
 <pre>  [1/4] CISA OT advisories (~148 MB) ...
-        3,938 advisory files
+        4,067 advisory files
   [2/4] CISA Known Exploited Vulnerabilities ...
         1.8 MB
   [3/4] FIRST EPSS scores ...
         11.9 MB
   [4/4] Build the local index ...
-        3,937 advisories, 28,951 products, KEV 1,748, EPSS 12,031
+        4,066 advisories, 30,435 products, KEV 1,867, EPSS 12,845
 
 Ready.</pre>
 
@@ -336,9 +335,9 @@ guide.</p>
 
 <pre class="cmd">$ retrust shell</pre>
 <pre>  ReTrust  /  interactive session
-  Evidence before commitment.
+  Check industrial equipment before you buy it.
   ────────────────────────────────────────────────────────────────────────────
-  HOLDS  3,937 advisories, 28,951 product entries, 814 vendors
+  HOLDS  4,066 advisories, 30,435 product entries, 850 vendors
 
   CHOOSE A COMMAND ───────────────────────────────────────────────────────────
   search         Search the corpus
@@ -380,7 +379,7 @@ answer and choose HTML, JSON or CSV then.</p>
 
 <h3>Finding the name to type</h3>
 
-<p>The database holds 28,951 product entries under 814 vendor spellings, and
+<p>The database holds 30,435 product entries under 850 vendor spellings, and
 scoring needs the spelling the advisory used.</p>
 
 <pre class="cmd">$ retrust search S7-1500 --limit 4</pre>
@@ -388,12 +387,12 @@ scoring needs the spelling the advisory used.</p>
 
   Siemens / S7-1500 (when HTTPS active)
     prefix        --                      1 advisory
-  Siemens / SIMATIC S7-1500 Software Controller
-    tokens        --                      20 advisories
-  Siemens / SIMATIC S7-1500 CPU family (incl. related ET200 CPUs and SI...
-    tokens        --                      19 advisories
   Siemens / SIMATIC S7-1500 CPU 1518-4 PN/DP MFP (6ES7518-4AX00-1AB0)
-    tokens        6ES7518-4AX00-1AB0      16 advisories</pre>
+    tokens        6ES7518-4AX00-1AB0      21 advisories
+  Siemens / SIMATIC S7-1500 CPU 1518F-4 PN/DP MFP (6ES7518-4FX00-1AB0)
+    tokens        6ES7518-4FX00-1AB0      21 advisories
+  Siemens / SIPLUS S7-1500 CPU 1518-4 PN/DP MFP (6AG1518-4AX00-4AC0)
+    tokens        6AG1518-4AX00-4AC0      21 advisories</pre>
 
 <p>Every hit says which test matched it: <code>exact</code>, <code>prefix</code>,
 <code>tokens</code>, <code>substring</code>, or <code>similar 0.86</code> for an
@@ -409,26 +408,26 @@ what you typed.</p>
 
   Siemens SIMATIC S7-1500 CPU 1518-4 PN/DP MFP (6ES7518-4AX00-1AB0) (firmware
   3.1.6)
-  VERIFY  ·  62.3–82.6/100 (provisional range)
-  Matched by order_number (confidence 0.98) · 1 product(s) across 18
-  advisories · 485 CVE(s)
+  VERIFY  ·  27.4–92.6/100 (provisional range)
+  Matched by order_number (confidence 0.98) · 1 product(s) across 21
+  advisories · 492 CVE(s)
 
   CAUTION: KEV-listed CVE(s) in third-party component bundles
-    4 CVE(s) with confirmed exploitation and no vendor fix arrive via
+    5 CVE(s) with confirmed exploitation and no vendor fix arrive via
     component bundle advisories: CVE-2023-44487, CVE-2023-4911,
-    CVE-2025-39964, CVE-2026-31431. Whether the affected component is
-    reachable on this device decides the risk -- ask the vendor (the RFQ annex
-    does).
+    CVE-2025-39964, CVE-2026-31431, CVE-2026-46300. Whether the affected
+    component is reachable on this device decides the risk -- ask the vendor
+    (the RFQ annex does).
     Source: CISA KEV against component bundle advisories
 
   WHAT TO CHECK NEXT ─────────────────────────────────────────────────────────
   - Answer "Attack reachability (A)" and "Exploitation prerequisites" --
-  confirm with the network owner (CVE-2022-38773, CVE-2026-63350,
-  CVE-2026-63351 and 6 more)
+  confirm with the network owner (CVE-2022-38773, CVE-2026-133110,
+  CVE-2026-135681 and 13 more)
   - Answer "Credible operational impact (H)" -- confirm with operations or
-  safety (CVE-2022-38773, CVE-2026-63350, CVE-2026-63351 and 6 more)
-  - Answer "Network exposure" -- recorded as context, and needed before a
-  verdict is given
+  safety (CVE-2022-38773, CVE-2026-133110, CVE-2026-135681 and 13 more)
+  - Answer "Network exposure" -- a route in from outside lowers the score, and
+  the answer is needed before a verdict is given
 
   EVIDENCE BY PILLAR ─────────────────────────────────────────────────────────
 
@@ -447,7 +446,7 @@ what you typed.</p>
 
   Schneider Electric Modicon M340
   VERIFY  ·  6.0–79.9/100 (provisional range)
-  CVEs 48  ·  ROBUST not sampled  ·  WORST FLAW 0.90
+  CVEs 48  ·  ROBUST not sampled  ·  WORST FLAW 0.91
 
   Hikvision IP Camera
   AVOID  ·  no score
@@ -459,12 +458,14 @@ what you typed.</p>
 <p>The candidate string is pipe-separated: <span class="id">Vendor|Product|Version|OrderNumber</span>,
 and everything after the vendor is optional.</p>
 
-<p>In the browser, <b>Compare candidates</b> provides separate fields for an
+<p>In the browser, <b>Compare products</b> provides separate fields for an
 order number, vendor, model and optional firmware. An exact order-number
 search keeps that identifier when you open its assessment and compare it.
 Download the whole shortlist as HTML, JSON or CSV. Each download retains the
 original inputs; HTML and JSON also include source provenance and weights.
-Keep the downloaded file as your decision record: downloads use the current
+When a purchase blocker decides the result, the website and its reports show
+<b>Blocked</b> with the reason instead of a number. The product boxes suggest names from
+the database as you type. Keep the downloaded file as your decision record: downloads use the current
 local index. A warning appears when only some candidates specify firmware.</p>
 
 <h3>Reading the result</h3>
@@ -550,6 +551,7 @@ a gate rather than a report somebody has to read.</p>
     <tr><td>Is this installation current enough to trust?</td><td><code>retrust doctor</code></td></tr>
     <tr><td>Are these the advisories CISA actually published?</td><td><code>retrust verify</code></td></tr>
     <tr><td>Make a build refuse anything short of verified</td><td><code>retrust verify --strict</code></td></tr>
+    <tr><td>Which firmware should each line of our order name?</td><td><code>retrust plan examples/plant.csv --clauses</code></td></tr>
     <tr><td>What do we ask the vendor before signing?</td><td><code>retrust questions --vendor V --product P</code></td></tr>
     <tr><td>What does this product's history look like?</td><td><code>retrust timeline --vendor V --product P</code></td></tr>
     <tr><td>Does anything we are buying carry this CVE?</td><td><code>retrust cve CVE-2023-44487</code></td></tr>
@@ -572,8 +574,8 @@ a gate rather than a report somebody has to read.</p>
 <table>
   <thead><tr><th>Measurement</th><th>Result</th></tr></thead>
   <tbody>
-    <tr><td>Version ranges decided deterministically</td><td class="n">94.91% of 28,651</td></tr>
-    <tr><td>&hellip; of ranges that <i>can</i> be decided from a version string</td><td class="n">96.80%</td></tr>
+    <tr><td>Version ranges decided deterministically</td><td class="n">95.02% of 30,133</td></tr>
+    <tr><td>&hellip; of ranges that <i>can</i> be decided from a version string</td><td class="n">96.82%</td></tr>
     <tr><td>Source-advisory recovery precision (n = 4,000)</td><td class="n">99.85%</td></tr>
     <tr><td>Source-advisory recovery recall (n = 4,000)</td><td class="n">99.70%</td></tr>
     <tr><td>Hand-written buyer-query set</td><td class="n">20/21</td></tr>
@@ -605,6 +607,6 @@ against the cited source before acting on it.</p>
 
 <footer>
 ReTrust 0.1.0 &middot; Apache-2.0 &middot; No third-party runtime dependencies &middot;
-Figures measured against 3,937 CISA OT advisories captured 2026-10-20 &middot;
+Figures measured against 4,066 CISA OT advisories captured 2026-12-24 &middot;
 Run <code>retrust eval</code> to recompute them.
 </footer>

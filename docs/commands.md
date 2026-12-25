@@ -40,9 +40,9 @@ Terminal background and fonts follow your terminal's own settings.
 
 ## Take a shortlist from review to a decision record
 
-In the browser, **Compare candidates** accepts a manufacturer order number or
+In the browser, **Compare products** accepts a manufacturer order number or
 vendor/model for each row, plus optional firmware. Exact order-number searches
-and **Compare this product** retain that identifier in the next assessment.
+and **Compare with another product** retain that identifier in the next assessment.
 
 Download the complete comparison as HTML, JSON or CSV. HTML includes the ranked
 results, original inputs, scoring weights and source provenance. JSON preserves
@@ -69,6 +69,7 @@ Downloads are generated from the current local index when requested.
 | `lev` | review cumulative exploitation estimates (NIST CSWP 41); estimates do not confirm exploitation |
 | `score` | assess one product |
 | `compare` | rank candidates for one decision |
+| `plan FILE` | plan a purchase: the firmware to order for each product, and the flaws they share |
 | `batch FILE` | score a bill of materials or a CycloneDX SBOM, with a CI exit code |
 | `vex` | write the assessment as a CycloneDX VEX document: SBOM in, VEX out |
 | `cve CVE-...` | one CVE, everything the index knows about it |

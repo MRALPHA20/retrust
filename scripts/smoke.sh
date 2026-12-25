@@ -104,7 +104,7 @@ echo "== scoring =="
 check 2 "order assessment needs deployment checks"                   -- $RETRUST score --order-number 6ES7518-4AX00-1AB0 --version 3.1.6
 check 2 "unresolved site evidence returns VERIFY"             -- $RETRUST score --vendor ABB --product "AC 800M"
 check 2 "an unknown product is NOT ASSESSED"      -- $RETRUST score --vendor Nobody --product Nothing
-contains "Known exploited" "KEV forces AVOID"     -- $RETRUST score --vendor Siemens --product "SIMATIC S7-1500" --version 3.1.6
+contains "Known exploited" "KEV forces AVOID"     -- $RETRUST score --vendor Siemens --product "SIMATIC HMI MTP1000 Unified Comfort Panel" --version 20.0
 contains "covered list" "a listed vendor is gated" -- $RETRUST score --vendor Hikvision --product "IP Camera"
 
 echo
@@ -112,6 +112,13 @@ echo "== comparing and batching =="
 check 0 "compare ranks candidates"                -- $RETRUST compare --candidate "ABB|AC 800M" --candidate "Moxa|EDS-405A" --no-sensitivity
 check 1 "batch exits 1 on a disqualified part"    -- $RETRUST batch examples/candidates.csv --no-sensitivity
 check 0 "batch exits 0 on a clean list"           -- $RETRUST batch examples/approved-bom.csv --no-sensitivity --fail-on never
+
+echo
+echo "== planning =="
+check 0 "a purchase list becomes a plan"          -- $RETRUST plan examples/plant.csv
+contains "FIRMWARE TO ORDER" "every line gets a firmware" -- $RETRUST plan examples/plant.csv
+contains "FLAWS THESE PRODUCTS SHARE" "shared flaws are counted" -- $RETRUST plan examples/plant.csv
+contains "The supplier shall" "order wording on request" -- $RETRUST plan examples/plant.csv --clauses
 
 echo
 echo "== lev =="

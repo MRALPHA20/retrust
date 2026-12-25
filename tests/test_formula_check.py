@@ -25,13 +25,13 @@ def formula_database(tmp_path):
     return db,tmp_path
 
 
-def test_all_products_gate_checks_five_operating_scenarios(formula_database):
+def test_all_products_gate_checks_seven_operating_scenarios(formula_database):
     db, data = formula_database
     result = formula_check.run(db, data)
     assert result['passed']
     assert result['counts']['products_checked'] == 1
-    # Five scenarios plus the late firmware, which clears the <2.0 range.
-    assert result['counts']['assessments_checked'] == 6
+    # Seven scenarios plus the late firmware, which clears the <2.0 range.
+    assert result['counts']['assessments_checked'] == 8
     assert result['counts']['cleared_firmware_assessments'] == 1
     assert result['failures'] == []
 
@@ -73,7 +73,7 @@ def test_impact_changes_score_when_a_path_exists():
                 epss=.12, lev=.6, in_kev=False, ransomware=False,
                 version_range='<2.0', decided=True, remediation='vendor_fix',
                 vector='CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H')
-    answers = dict(network_exposure='internet_ot', interface='exposed', prerequisites='satisfiable', remediation='affected')
+    answers = dict(network_exposure='ot_only', interface='exposed', prerequisites='satisfiable', remediation='affected')
     safety = score.assess('PLC', [f], consequence='safety', **answers)
     minor = score.assess('PLC', [f], consequence='minor', **answers)
     assert safety.score < minor.score

@@ -22,14 +22,17 @@ import http.server
 import json
 from pathlib import Path
 import os
+import re
 import socket
 import threading
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 import urllib.parse
 from datetime import date
 
 from . import alternatives, batch, lev, questions, report, score, search, sensitivity, ssvc, timeline, webviews
+from . import plan as planner
 from . import webui, supplychain, identity, webcache
 from .webui import page as _page
 from . import index as index_module
@@ -43,10 +46,7 @@ DEFAULT_PORT = 8765
 
 # Caps on what one request may ask for, so a hand-written URL cannot turn into a
 # scoring run over the whole corpus.
-# The editable-inputs panel is named in prose as well as on the control, and a
-# notice that quotes a label the page does not carry sends the reader looking
-# for something that is not there. One constant, so they cannot drift.
-EDIT_PANEL = "Edit product, firmware, or network exposure"
+SITE_PANEL = "Your site"
 
 
 from .identity import build_fingerprint
@@ -60,6 +60,9 @@ COMPARISON_FIELDS = batch.QUERY_FIELDS + CONTEXT_FIELDS
 MAX_CANDIDATES = 12
 MAX_QUERY = 200
 MAX_RESULTS = 25
+MAX_SUGGESTIONS = 8
+MAX_PLAN_LINES = 40
+MAX_PLAN_TEXT = 8000
 
 SAFETY = """\
 GET only; no request body is ever read.
@@ -70,6 +73,9 @@ Bound to 127.0.0.1 unless --host says otherwise, and that is printed when it is.
 On a loopback bind, the Host header must name this machine to prevent
   DNS-rebinding pages from reading the local index.
 No response is cached (Cache-Control: no-store) and none may be framed.
+One script, allowed by its hash, suggests product names while they are typed;
+  it only asks this server and every page works without it.
+One cookie, set only by the Light and Dark switch, remembers that choice.
 A connection that stalls is dropped after 10 seconds and releases its worker.
 Request workers own independent read-only advisory and screening connections.
 Active and queued work is bounded; excess requests receive 503 with a retry hint.
@@ -108,53 +114,83 @@ def _search_hits(connection, query):
     return list(unique.values())[:MAX_RESULTS]
 
 
+def _full_name(hit):
+    """Some notices already put the vendor in the product name."""
+    return hit.name if hit.name.casefold().startswith(hit.vendor.casefold()) else f'{hit.vendor} {hit.name}'
+
+
+def _suggestions(connection, query, vendor='', kind='open'):
+    """What the reader may be typing: the manufacturer first, then its products."""
+    query = ' '.join(query.split())
+    if len(query) < 2:
+        return []
+    # A few notices list several manufacturers in the one field.
+    found = [hit for hit in search.vendors(connection, query, limit=MAX_RESULTS) if ';' not in hit.vendor]
+    makers = [hit for hit in found if hit.method in ('exact', 'prefix')]
+    makers = (makers or found)[:MAX_SUGGESTIONS] if kind == 'vendor' else makers[:2]
+    products = []
+    if kind == 'product' and _vendor_key(connection, vendor):
+        makers, products = [], search.products(connection, query, vendor=vendor, limit=MAX_RESULTS)
+    elif kind != 'vendor':
+        products = _search_hits(connection, query)
+        words = query.split()
+        # "hik ds" names a manufacturer that is only half typed.
+        for end in range(min(4, len(words) - 1), 0, -1):
+            named = [hit for hit in search.vendors(connection, ' '.join(words[:end]), limit=3)
+                     if hit.method in ('exact', 'prefix')]
+            scoped = [hit for maker in named for hit in search.products(
+                connection, ' '.join(words[end:]), vendor=maker.vendor, limit=MAX_RESULTS)]
+            if scoped:
+                products = scoped
+                break
+        products = products + [hit for maker in makers for hit in search.models(connection, maker.vendor, MAX_RESULTS)]
+    # Names with a word that starts the way it is being typed come first.
+    typed = [re.compile(r'(?<![A-Za-z0-9])' + re.escape(word), re.I) for word in query.split()]
+    products.sort(key=lambda hit: (not all(word.search(_full_name(hit)) for word in typed), -hit.advisories))
+    rows = [] if kind == 'product' else [
+        dict(vendor=hit.vendor, product='', title=hit.vendor, href='/vendor?' + urllib.parse.urlencode(dict(name=hit.vendor)),
+             note=f'Manufacturer, {report.plural(hit.products, "product entry", "product entries")}') for hit in makers]
+    if kind == 'name':
+        rows = []
+    titles = {row['title'].casefold() for row in rows}
+    for hit in products:
+        title = _full_name(hit)
+        # Some notices put the affected versions in the name.
+        if title.casefold() in titles or re.search('[<>|]', title):
+            continue
+        titles.add(title.casefold())
+        rows.append(dict(vendor=hit.vendor, product=hit.name, title=title,
+                         href='/score?' + urllib.parse.urlencode(dict(vendor=hit.vendor, product=hit.name)),
+                         note=report.plural(hit.advisories, 'security notice')
+                         + (f', order number {hit.order_numbers[0]}' if hit.order_numbers else '')))
+    return rows[:MAX_SUGGESTIONS]
+
+
 def _search_page(connection, stats, query):
     """A starting point for a buyer, backed by the actual local index."""
     form = (
         '<form class="search-form" method="get" action="/">'
-        '<label for="q">Product, vendor or order number</label><div class="search-line">'
-        f'<input type="text" id="q" name="q" value="{_esc(query)}" '
-        'placeholder="Try SIMATIC S7-1500, Moxa or a manufacturer part number" '
-        f'maxlength="{MAX_QUERY}" required>'
-        '<button type="submit">Find a product <span aria-hidden="true">&nbsp; →</span></button></div>'
-        '<p class="helper">Use the name on your requisition. An order number gives the most precise match.</p></form>')
-    chips = ('<div class="chips"><span>Try a search</span>' + ''.join(
-        f'<a class="chip" href="/?q={urllib.parse.quote(q)}">{_esc(q)}</a>'
-        for q in ('S7-1500', 'Moxa EDS-405A', 'Modicon M340')) + '</div>')
+        '<label for="q">Product name or order number</label><div class="search-line">'
+        + webui.product_box('q', 'q', query, MAX_QUERY, 'open', rest=' required') +
+        '<button type="submit">Search</button></div>'
+        + ('' if query else '<p class="helper">For example '
+           + ', '.join(f'<a href="/?q={urllib.parse.quote(q)}">{_esc(q)}</a>'
+                       for q in ('S7-1500', 'Moxa EDS-405A', 'Modicon M340')) + '.</p>')
+        + '</form>')
     if not query:
-        metrics = '<div class="metrics">' + ''.join(
-            f'<div class="metric" aria-label="{stats[key]:,} {label}"><strong>{stats[key]:,}</strong><span>{label}</span>'
-            f'<small>{detail}</small></div>' for key, label, detail in (
-                ('products', 'product entries', 'SEARCHABLE HARDWARE'),
-                ('advisories', 'security advisories', 'PUBLIC VENDOR EVIDENCE'),
-                ('cves', 'distinct vulnerabilities', 'TRACEABLE FINDINGS'))) + '</div>'
         body = (
-            '<section class="hero"><div><p class="eyebrow">Know what you are buying</p>'
-            '<h1>Better hardware decisions.<br><em>Evidence first.</em></h1>'
-            '<p class="lead">Understand the cyber risk of industrial equipment before '
-            'it reaches your plant. Find a product, check the evidence, and compare your options.</p>'
-            '</div><div class="hero-mark" aria-hidden="true"><span>R↗</span></div></section>'
-            + metrics + '<section class="panel"><div class="panel-heading">'
-            '<h2>Start with a product</h2></div>' + form + chips + '</section>'
-            '<div class="split"><section class="panel"><div class="panel-heading">'
-            '<h2>From requisition to decision</h2><span>The workflow</span></div>'
-            '<ol class="steps"><li><span class="step-number">1</span><div><b>Identify the hardware</b>'
-            '<p>Match a product name or manufacturer order number.</p></div></li>'
-            '<li><span class="step-number">2</span><div><b>Understand the verdict</b>'
-            '<p>Review how exposed it is, what fixes exist, and how complete the evidence is.</p></div></li>'
-            '<li><span class="step-number">3</span><div><b>Bring evidence to the purchase order</b>'
-            '<p>Compare candidates and prepare questions for the supplier.</p></div></li></ol></section>'
-            '<section class="panel"><div class="panel-heading"><h2>Explore an example</h2>'
-            '<span>Live assessments</span></div>'
-            '<a class="example" href="/score?vendor=Siemens&amp;product=SIMATIC%20IPC477E%20Pro">'
-            '<span><strong>Siemens · SIMATIC IPC477E Pro</strong><small>Inspect the evidence and network exposure</small></span><span class="arrow">↗</span></a>'
-            '<a class="example" href="/score?vendor=Siemens&amp;product=SIMATIC%20S7-1500&amp;version=3.1.6">'
-            '<span><strong>Siemens · SIMATIC S7-1500</strong><small>See how firmware changes the assessment</small></span><span class="arrow">↗</span></a>'
-            '<a class="example" href="/demo"><span><strong>Take the guided demo</strong>'
-            '<small>Walk through a complete procurement decision</small></span><span class="arrow">↗</span></a>'
-            '</section></div>'
-            f'<p class="helper">Search covers {stats["vendors"]:,} vendor spellings. '
-            'Examples use this workspace’s public evidence; results can change with the data.</p>')
+            '<h1>Check industrial equipment before you buy it</h1>'
+            '<p class="lead">Find a product to see its known security flaws, which of them have a fix, '
+            'and whether it is a good choice for your site.</p>' + form +
+            '<h2>How it works</h2><ol class="steps">'
+            '<li>Search for the product and open it.</li>'
+            '<li>Enter the firmware version and how the equipment will be connected.</li>'
+            '<li>Read the result, then print the questions to send your supplier.</li></ol>'
+            '<p>Buying more than one? <a href="/compare">Compare products</a> side by side, or '
+            '<a href="/plan">plan a whole purchase</a> to see which firmware to order for each.</p>'
+            f'<p class="helper">Built from public security notices: {stats["products"]:,} product entries '
+            f'under {stats["vendors"]:,} vendor spellings, {stats["advisories"]:,} notices and '
+            f'{stats["cves"]:,} vulnerabilities.</p>')
         return _page("ReTrust", body)
 
     hits = _search_hits(connection, query)
@@ -166,53 +202,47 @@ def _search_page(connection, stats, query):
         return _esc('/score?' + urllib.parse.urlencode(fields))
 
     rows = "".join(
-        f'<a class="hit" href="{assessment_link(h)}"><strong>{_esc(h.vendor)}</strong> / '
-        f'{_esc(h.name)}<span class="w">{h.advisories:,} advisory record(s)'
-        + (f' · {_esc(h.order_numbers[0])}' if h.order_numbers else '')
-        + ' · Open assessment →</span></a>' for h in hits)
+        f'<a class="hit" href="{assessment_link(h)}"><b>{_esc(_full_name(h))}</b>'
+        f'<span class="w">{report.plural(h.advisories, "security notice")}'
+        + (f' · order number {_esc(h.order_numbers[0])}' if h.order_numbers else '')
+        + '</span></a>' for h in hits)
+    title = 'Search results'
+    count = (f'<p class="helper">Showing the first {MAX_RESULTS}. Add more of the name to narrow it down.</p>'
+             if len(hits) == MAX_RESULTS else '')
     if not hits:
         vendors = search.vendors(connection, query, limit=8)
         rows = "".join(
             f'<a class="hit" href="/vendor?name={urllib.parse.quote(v.vendor)}">'
-            f'{_esc(v.vendor)}<span class="w">{v.products:,} product entries · View vendor profile →</span></a>'
+            f'<b>{_esc(v.vendor)}</b><span class="w">{v.products:,} product entries</span></a>'
             for v in vendors)
-        rows = (rows and '<h2>Matching vendors</h2>' + rows) or (
-            '<div class="panel"><h2>No matching product yet</h2><p class="empty">'
-            'Try a shorter model name, the manufacturer, or the order number on the requisition. '
-            'Missing evidence does not mean the equipment is safe.</p>'
-            '<a href="/score">Enter product details manually →</a></div>')
-    heading = ('<h1>Find your hardware</h1><p class="lead">Select a result to inspect its risk '
-               'and add the firmware version you plan to buy.</p>')
-    return _page(f"Search: {query}", heading + '<section class="panel">' + form + chips + '</section>'
-                 f'<div class="section-title"><h2>Results for “{_esc(query)}”</h2>'
-                 f'<span>{len(hits)} product result(s)' + (' · first 25 shown' if len(hits) == MAX_RESULTS else '')
-                 + f'</span></div><div class="rows">{rows}</div>')
+        title = 'Manufacturers with that name' if rows else 'No matching product'
+        if not rows:
+            count = ('<p>Try a shorter model name, the manufacturer, or the order number on the quotation. '
+                     'A product that is missing here is not proven safe.</p>'
+                     '<p><a href="/score">Enter the product details by hand</a></p>')
+    return _page(f"Search: {query}", '<h1>Find your product</h1>' + form
+                 + f'<h2>{title}</h2>' + (f'<div class="rows">{rows}</div>' if rows else '') + count)
 
 
 def _demo_page():
     stages = (
-        ('Identify the exact hardware', 'Search by the order number from a requisition. '
-         'Check the matched model before assessing its firmware.', '/?q=6ES7518-4AX00-1AB0', 'Find a Siemens controller'),
-        ('Explain a verdict', 'See why the product received its recommendation. '
-         'Review the four parts of the score, missing information and assumptions about your network.', '/score?vendor=Siemens&product=SIMATIC%20IPC477E%20Pro',
-         'Assess Siemens SIMATIC IPC477E Pro'),
-        ('Compare a shortlist', 'Review three examples together. These are different equipment classes '
-         'to demonstrate the workflow, not interchangeable engineering alternatives.',
-         '/compare?c=ABB%7CAC%20800M&c=Moxa%7CEDS-405A&c=Siemens%7CSIMATIC%20S7-1500%7C3.1.6', 'Open example comparison'),
-        ('Ask better supplier questions', 'Prepare security questions to copy into your quotation request. '
-         'Ask the supplier for written answers and evidence.', '/annex?vendor=Moxa&product=EDS-405A', 'Prepare supplier questions'),
+        ('Find the exact hardware', 'Search by the order number on a quotation.',
+         '/?q=6ES7518-4AX00-1AB0', 'Find a Siemens controller'),
+        ('Read a result', 'See the verdict, what still needs checking and how the score changes with your answers.',
+         '/score?vendor=Siemens&product=SIMATIC%20IPC477E%20Pro', 'Check the Siemens SIMATIC IPC477E Pro'),
+        ('Compare a shortlist', 'Three products side by side. They are different kinds of equipment, to show the page.',
+         '/compare?c=ABB%7CAC%20800M&c=Moxa%7CEDS-405A&c=Siemens%7CSIMATIC%20HMI%20MTP1000%20Unified%20Comfort%20Panel%7C20.0',
+         'Open the example comparison'),
+        ('Ask the supplier', 'Security questions to copy into the quotation request.',
+         '/annex?vendor=Moxa&product=EDS-405A', 'See the supplier questions'),
+        ('Plan the whole plant', 'Seven products on one list: the firmware to order for each, and the flaws they share.',
+         '/plan?example=1', 'Open the example plant'),
     )
-    cards = ''.join(
-        f'<section class="panel"><span class="step-number">{i}</span><h2>{title}</h2><p>{description}</p>'
-        f'<a class="button secondary" href="{_esc(url)}">{action} →</a></section>'
-        for i, (title, description, url, action) in enumerate(stages, 1))
-    return _page('Demo', '<p class="eyebrow">A four-step walkthrough</p>'
-                 '<h1>Show the decision.<br>Then show the evidence.</h1>'
-                 '<p class="lead">A guided tour for a first look or a live presentation. '
-                 'Every example uses this workspace’s public evidence. Start with the first step and return here for the next one.</p>'
-                 '<div class="demo-cards">' + cards + '</div>'
-                 '<p class="helper">A verdict is decision support. Product fit, plant context, '
-                 'and the supplier’s answer still belong in the purchasing decision.</p>', active='/demo')
+    steps = ''.join(f'<li><b>{title}.</b> {description}<br><a href="{_esc(url)}">{action}</a></li>'
+                    for title, description, url, action in stages)
+    return _page('Demo', '<h1>Guided demo</h1><p class="lead">Five steps, for a first look or a live '
+                 'presentation. Come back to this page after each one.</p>'
+                 f'<ol class="steps">{steps}</ol>', active='/about')
 
 
 # What each owner-supplied fact means when nobody answered it. Only answers
@@ -221,6 +251,11 @@ def _demo_page():
 UNDECLARED = {"consequence": None, "interface": "unknown",
               "assessment_type": "purchase", "remediation": "unknown",
               "prerequisites": "unknown"}
+
+
+def _answered(fields):
+    """The fields somebody filled in, for links that keep them."""
+    return {key: value for key, value in fields.items() if value and value != UNDECLARED.get(key)}
 
 
 def _run_assessment(assess, vendor, product, version=None, order_number=None,
@@ -257,7 +292,7 @@ FIELD_LABELS = {
     'interface': 'Attack reachability (A)',
     'prerequisites': 'Exploitation prerequisites',
     'consequence': 'Credible operational impact (H)',
-    'remediation': 'Firmware applicability and remediation (U)',
+    'remediation': 'Is the firmware you are getting already fixed?',
     'assessment_type': 'Assessment purpose',
 }
 ANSWER_TABLES = {
@@ -314,7 +349,7 @@ def _answer_text(field, value):
 
 def _shown(assessment):
     """The headline a reader compares between two updates."""
-    label = report.score_label(assessment, unit='/100', note='', missing='')
+    label = report.score_label(assessment, unit='/100', note='', missing='', blocked='(Blocked)')
     return f'{assessment.verdict} {label}'.strip()
 
 
@@ -329,9 +364,17 @@ def _why_unmoved(field, value, state, result):
     if field == 'assessment_type':
         return 'Recorded for traceability only; it never changes the calculation.'
     if field == 'network_exposure':
+        if value == score.exposure_model.INTERNET:
+            return ('A direct Internet route raises the threat on flaws that can be attacked over'
+                    ' the network, and rules out PREFER. Neither changed the low end of this'
+                    ' result, which was already set by something worse.')
+        if value in score.exposure_model.ROUTE_FLOORS:
+            return ('This route in raises the threat on flaws that can be attacked over the network.'
+                    ' It did not change the low end of this result, because the flaws that set it are'
+                    ' not reached that way or already count for more.')
         return ('Deployment context: recorded with the result but not scored, because a'
-                ' network route alone does not establish an attack path. Attack'
-                ' reachability (A) is the answer the score uses.')
+                ' network zone alone does not rule out an attack path. Only a route in from'
+                ' outside moves the score, and only down.')
     if getattr(result, 'cleared_count', 0):
         # Ahead of every per-answer reason: the published ranges, not any
         # answer, already rule out each recorded flaw for this firmware.
@@ -367,6 +410,10 @@ def _why_unmoved(field, value, state, result):
     if result.exposure_min is not None and result.exposure_min < score.FLOOR:
         return ('Exposure stays at its floor: enough severe flaws remain applicable that'
                 ' this answer alone cannot lift it.')
+    if any(note.startswith(('Capped below PREFER', 'Held at AVOID')) and 'Internet' in note
+           for note in result.notes):
+        return ('Exposure did change, but the direct Internet connection limits the score.'
+                ' Remove that connection and the other answers can move it again.')
     if any(note.startswith('Capped below PREFER') for note in result.notes):
         return ('Exposure did change, but the score is capped just below PREFER by a'
                 ' hardcoded-credential flaw with no vendor fix, and no answer can lift'
@@ -412,7 +459,7 @@ def _edit_effects(assess, previous, state, current):
         frozen = ('No recorded vulnerability applies to this product, so no answer has'
                   ' anything to act on and the range stays the full range.')
     elif current.score is None:
-        frozen = 'A purchase blocker decides this outright, whatever is answered.'
+        frozen = 'The product is blocked because of its maker, whatever is answered.'
     items = ''
     for field in changed:
         old, new = previous[field], state[field]
@@ -424,23 +471,22 @@ def _edit_effects(assess, previous, state, current):
             if _shown(trial) != _shown(before):
                 effect = ('Moved the result.' if len(changed) == 1 else
                           f'On its own, moves the result to {_esc(_shown(trial))}.')
+            elif current.gates:
+                effect = 'Still blocked.'
             else:
                 effect = 'No visible effect. ' + _why_unmoved(field, new, state, trial)
         items += (f'<li><b>{FIELD_LABELS[field]}</b>: {_esc(_answer_text(field, old))}'
                   f' &rarr; {_esc(_answer_text(field, new))}. {effect}</li>')
     tail = ''
     if current.gates and not frozen:
-        # A high number beside AVOID reads as a contradiction unless the page
-        # says, where the edit is reported, that the verdict is not the score's.
+        # An answer that changes nothing reads as a broken form unless the page
+        # says, where the edit is reported, what would lift the block.
         # A scored blocker is always a firmware one (screening blockers are
         # never scored), and check_gates honours the firmware answers -- so
         # those two answers can lift it, and saying "no answer can" was false.
-        tail += ('<p class="notice">AVOID here comes from a purchase blocker, not from'
-                 ' the score: ' + _esc('; '.join(g['detail'] for g in current.gates))
-                 + '. Reachability and impact answers move the number but not the'
-                 ' blocker. Only a firmware answer can lift it: a firmware version'
-                 ' outside the published affected range, or a fix verified installed on'
-                 ' a named firmware.</p>')
+        tail += (f'<p class="notice"><b>Blocked:</b> {_esc(report.why_blocked(current)[0])}. Answers about your'
+                 ' network and its impact do not change that. Only a firmware answer can lift it: a version'
+                 ' that is not affected, or a fix that is confirmed on a named version.</p>')
     if frozen:
         tail = f'<p class="helper">{frozen}</p>'
     elif current.provisional:
@@ -465,7 +511,7 @@ def _score_page(connection, assess, context, vendor, product, version, order_num
         network_exposure = None
     owner = owner or {}
     recognised = None
-    # A full title copied from Explore is a product identifier, not a part
+    # A full title copied from a search result is a product identifier, not a part
     # number. Recognise an exact title or an explicitly named vendor/model;
     # suggestions never become matches. Never override conflicting fields.
     if order_number and not (vendor or product):
@@ -482,14 +528,13 @@ def _score_page(connection, assess, context, vendor, product, version, order_num
                        owner.get("assessment_type", "purchase"),
                        owner.get("remediation", "unknown"),
                        prerequisites=owner.get("prerequisites", "unknown"),
-                       update=bool(vendor or product or order_number),
                        carried=state if (vendor or product or order_number) else None)
     if not (vendor or product or order_number):
         notice = ('<p class="notice" role="alert">Enter a manufacturer order number, '
                   'or a vendor and product, before assessing.</p>' if submitted else '')
-        return _page('Score', '<h1>Assess a product</h1><p class="lead">'
-                     'Check the equipment before you buy it. Start with its order number '
-                     'or model; leave technical details unknown if you are unsure.</p>'
+        return _page('Check a product', '<h1>Check a product</h1><p class="lead">'
+                     'Enter the order number, or the vendor and model. '
+                     'Leave anything you are not sure about as Unknown.</p>'
                      + notice + form)
     assessment, resolution, findings = _run_assessment(
         assess, vendor, product, version, order_number, network_exposure, owner)
@@ -497,43 +542,32 @@ def _score_page(connection, assess, context, vendor, product, version, order_num
         vendor=vendor, product=product, version=version,
         order_number=order_number, network_exposure=network_exposure or "",
         **{key: value or "" for key, value in owner.items()}))
-    body = '<h1>Product assessment</h1>'
+    named = resolution.matches[0] if resolution.resolved else None
+    body = '<p class="back"><a href="/">Check another product</a></p>' if named is None else webui.product_tabs(
+        '/score', _answered(dict(state, vendor=vendor or named.vendor, product=product or named.name)))
+    # Nothing was assessed when the product is unknown, so the page leads with the
+    # way to find it. A supplier restriction still counts and stays in front.
+    body += f'<h1>{_esc(assessment.product) if named or assessment.gates else "Product not found"}</h1>'
     if recognised:
         body += ('<p class="notice">Product name recognised. Assessing '
                  + _esc(recognised.vendor) + ' / ' + _esc(recognised.name) + '.</p>')
     body += _edit_effects(assess, previous, state, assessment)
-    tools = (f'<details class="assessment-edit"><summary>{EDIT_PANEL}</summary>' + form + '</details>'
-             '<details class="assessment-downloads"><summary>Save or share this assessment</summary>'
-             '<p class="helper">Download a report to discuss with your supplier or purchasing team.</p>'
-             '<div class="actions">'
-             f'<a class="button secondary" href="/export.html?{_esc(parameters)}">Download report ↓</a>'
-             f'<a class="button secondary" href="/export.json?{_esc(parameters)}">Technical data (JSON) ↓</a>'
-             '<a class="button secondary" href="/">Find another product</a></div></details>')
-    if not version and resolution.resolved:
-        tools = ('<p class="notice"><b>Firmware not specified.</b> All known affected versions '
-                 'are in scope. Add the firmware you plan to buy using '
-                 f'\u201c{EDIT_PANEL}\u201d below.</p>') + tools
-    body += report.body([(assessment, resolution, findings)], weights=context['weights'], tools=tools)
-    if resolution.resolved:
-        named = resolution.matches[0]
-        query = urllib.parse.urlencode(dict(vendor=named.vendor, product=named.name, version=version))
-        candidate_fields = dict(
-            vendor_0=vendor or ('' if order_number else named.vendor),
-            product_0=product or ('' if order_number else named.name),
-            version_0=version or '', order_number_0=order_number or '',
-            network_exposure_0=network_exposure or '')
-        candidate_fields.update({f'{key}_0': owner.get(key) or default or ''
-                                 for key, default in UNDECLARED.items()})
-        candidate_query = urllib.parse.urlencode(candidate_fields)
-        body += ('<section class="panel" style="margin-top:24px"><h2>Take the next step</h2><div class="actions">'
-                 f'<a class="button secondary" href="/compare?{_esc(candidate_query)}">Compare this product →</a>'
-                 f'<a class="button secondary" href="/annex?{_esc(query)}">Prepare supplier questions →</a>'
-                 f'<a class="button secondary" href="/alternatives?{_esc(query)}">Find alternatives →</a></div>'
-                 f'<p class="helper"><a href="/vendor?name={urllib.parse.quote(named.vendor)}">Vendor profile</a>'
-                 f' · <a href="/timeline?{_esc(query)}">Advisory timeline</a>'
-                 f' · <a href="/lev?{_esc(query)}">Check past exploitation estimates</a>'
-                 f' · <a href="/ssvc?{_esc(query)}">Plan response priorities</a></p></section>')
+    if named:
+        # Compare starts from what this page was given, so an order number stays one.
+        candidate = dict(state, vendor=vendor or ('' if order_number else named.vendor),
+                         product=product or ('' if order_number else named.name))
+        candidate_query = urllib.parse.urlencode(
+            {f'{key}_0': candidate[key] or '' for key in COMPARISON_FIELDS})
+        tools = _site_form(state) + (
+            '<div class="actions">'
+            f'<a class="button secondary" href="/compare?{_esc(candidate_query)}">Compare with another product</a>'
+            f'<a class="button secondary" href="/export.html?{_esc(parameters)}">Download report</a>'
+            f'<a href="/export.json?{_esc(parameters)}">Download data (JSON)</a></div>')
+        body += report.body([(assessment, resolution, findings)], weights=context['weights'],
+                            tools=tools, compact=True)
     else:
+        block = report.body([(assessment, resolution, findings)], weights=context['weights'], compact=True)
+        body += block if assessment.gates else f'<p>{_esc(resolution.reason)}.</p>'
         # Recovery for every way a lookup can fail, not just a bad model name.
         # An order number is matched exactly, so one that found nothing used to
         # end here with no suggestions at all -- and a product name pasted into
@@ -550,7 +584,7 @@ def _score_page(connection, assess, context, vendor, product, version, order_num
                         if suggestions['products'] else 'Refine it')
                      + ' under &ldquo;Use vendor and model instead&rdquo;.</p>')
         elif order_number and not (vendor or product):
-            body += ('<p class="notice" role="alert">No advisory in this corpus '
+            body += ('<p class="notice" role="alert">No security notice '
                      'names that order number. Check the digits, or search by '
                      'vendor and model instead.</p>')
         def recovery_link(hit):
@@ -576,11 +610,18 @@ def _score_page(connection, assess, context, vendor, product, version, order_num
         if not rows and not vendor_rows:
             body += ('<p class="helper">Nothing close was found. Try a shorter '
                      'model name, the manufacturer on its own, or '
-                     '<a href="/">search the corpus</a>.</p>')
-    return _page(f'Score: {assessment.product}', body)
+                     '<a href="/">search again</a>.</p>')
+        body += '<h2>Correct the details</h2>' + form
+        if not assessment.gates:
+            body += f'<details class="working"><summary>What the report says about this search</summary>{block}</details>'
+    return _page(assessment.product, body, active='/')
 
 
-def _field(id_, name, label, value='', placeholder='', required=False):
+def _field(id_, name, label, value='', placeholder='', required=False, suggest='', vendor_box=''):
+    if suggest:
+        return f'<div><label for="{id_}">{label}</label>' + webui.product_box(
+            id_, name, value, MAX_QUERY, suggest, vendor_box,
+            f' placeholder="{_esc(placeholder)}"' + (' required' if required else '')) + '</div>'
     return (f'<div><label for="{id_}">{label}</label><input type="text" id="{id_}" '
             f'name="{name}" value="{_esc(value)}" placeholder="{_esc(placeholder)}" '
             f'maxlength="{MAX_QUERY}"' + (' required' if required else '') + '></div>')
@@ -588,18 +629,18 @@ def _field(id_, name, label, value='', placeholder='', required=False):
 
 def _lookup_form(route, action, vendor, product, version=None, product_optional=False, extra=''):
     """A consistent entry point for the evidence pages."""
-    fields = (_field('v', 'vendor', 'Manufacturer (vendor)', vendor, 'e.g. ABB', required=True)
-              + _field('p', 'product', 'Product / model' + (' (optional)' if product_optional else ''),
-                       product, 'e.g. SIMATIC IPC477E Pro', required=not product_optional))
+    fields = (_field('v', 'vendor', 'Manufacturer', vendor, 'e.g. ABB', required=True, suggest='vendor')
+              + _field('p', 'product', 'Product' + (' (optional)' if product_optional else ''),
+                       product, 'e.g. SIMATIC IPC477E Pro', required=not product_optional,
+                       suggest='product', vendor_box='v'))
     if version is not None:
         fields += _field('f', 'version', 'Firmware version (optional)', version, 'e.g. 3.1.6')
-    helper = ('Leave the product blank to see the manufacturer’s full history.' if product_optional else
-              'Use the model on the quotation or equipment label. Firmware is the software running on the equipment; leave its version blank if unknown.'
-              if version is not None else 'Use the model on the quotation or equipment label.')
+    helper = ('<p class="helper">Leave the product blank to see the manufacturer’s full history.</p>'
+              if product_optional else '')
     return (f'<form class="lookup-form" method="get" action="{route}">'
-            f'<div class="lookup-grid">{fields}</div><p class="helper">{helper} '
-            '<a href="/">Find the exact product in Explore</a>.</p>' + extra
-            + f'<button type="submit">{action}</button></form>')
+            f'<div class="fields">{fields}</div>{helper}{extra}'
+            f'<div class="actions"><button type="submit">{action}</button>'
+            '<a href="/">Search for the product instead</a></div></form>')
 
 
 def _lookup_controls(form, populated, label='Change product'):
@@ -615,14 +656,10 @@ def _lookup_example(route, vendor='Siemens', product='SIMATIC IPC477E Pro'):
 
 def _lookup_error():
     return ('<p class="notice" role="alert">Enter both the manufacturer and product/model. '
-            'If you are unsure, <a href="/">find the product in Explore</a> first.</p>')
+            'If you are unsure, <a href="/">search for the product</a> first.</p>')
 
 
-def _product_next_steps(vendor, product, version=''):
-    query = _esc(urllib.parse.urlencode(dict(vendor=vendor, product=product, version=version)))
-    return ('<div class="actions">'
-            f'<a class="button secondary" href="/score?{query}">Assess this product</a>'
-            f'<a class="button secondary" href="/annex?{query}">Prepare supplier questions</a></div>')
+
 
 
 def _choice(name, label, table, chosen, blank=None, helper=''):
@@ -643,67 +680,80 @@ def _choice(name, label, table, chosen, blank=None, helper=''):
             + (f'<p class="helper">{helper}</p>' if helper else '') + '</div>')
 
 
-def _owner_fields(network_exposure=None, consequence=None, interface='unknown',
-                  assessment_type='purchase', remediation='unknown', suffix='',
-                  prerequisites='unknown'):
-    """The facts only the asset owner has, each optional and each explained.
+def _site_fields(network_exposure=None, consequence=None, interface='unknown',
+                 assessment_type='purchase', remediation='unknown', suffix='',
+                 prerequisites='unknown'):
+    """The facts only the asset owner has: the connection first, the rest in a fold.
 
-    ReTrust supplies the vulnerability intelligence; these describe the plant.
-    Nothing here is verified, so every one is labelled operator-reported, and
-    leaving one unanswered keeps it unresolved rather than guessing either way.
+    Nothing here is verified, and leaving one unanswered keeps it unresolved
+    rather than guessing either way. The purpose is recorded in the report but
+    never scored, so it rides along instead of taking up a question.
     """
-    return ('<div class="form-grid">'
-            + _choice('assessment_type' + suffix, FIELD_LABELS['assessment_type'],
-                      score.ASSESSMENT_TYPES, assessment_type,
-                      helper='Recorded for traceability; does not change the calculation.')
-            + _choice('network_exposure' + suffix, FIELD_LABELS['network_exposure'],
+    network = _choice('network_exposure' + suffix, FIELD_LABELS['network_exposure'],
                       score.NETWORK_EXPOSURES, network_exposure, blank='Unknown',
-                      helper='Deployment context; selection alone does not change the score. Internet isolation alone does not establish a blocked attack path. Reachability below determines A.')
+                      helper='Internet-facing equipment scores lowest. Unknown assumes the worst.')
+    left = sum((consequence is None, interface == 'unknown', remediation == 'unknown',
+                prerequisites == 'unknown'))
+    title = f'{report.plural(left, "more question")} that can change the score' if left else 'Your other answers'
+    more = (f'<details{" open" if left < 4 else ""}><summary>{title}</summary>'
+            '<div class="fields">'
             + _choice('interface' + suffix, FIELD_LABELS['interface'],
                       score.INTERFACES, interface,
-                      helper='Can a credible attacker reach the vulnerable interface? Select verified blocked only when all relevant network, local and physical paths have been assessed.')
+                      helper='Can an attacker reach the vulnerable service? Choose blocked only when every network, local and physical path has been checked.')
             + _choice('prerequisites' + suffix, FIELD_LABELS['prerequisites'],
                       score.PREREQUISITES, prerequisites,
-                      helper='Confirm whether required privileges, user interaction, local or physical access, and other attack conditions can be satisfied.')
+                      helper='Can an attacker meet the other conditions, such as a login or physical access?')
             + _choice('consequence' + suffix, FIELD_LABELS['consequence'],
                       score.CONSEQUENCES, consequence, blank='Unknown',
-                      helper='Highest credible consequence of exploiting the assessed vulnerabilities. H: safety 1.0; process control 0.8; recoverable disruption 0.5; minor disruption 0.2; no material impact 0.')
+                      helper='The worst realistic result if the equipment is attacked.')
             + _choice('remediation' + suffix, FIELD_LABELS['remediation'],
                       score.REMEDIATIONS, remediation,
-                      helper='Status of the selected firmware across the listed vulnerabilities. Fix availability alone does not establish that a fix is installed. Fix verified installed and Verified not affected count only when the firmware version is given.')
-            + '</div>')
+                      helper='&ldquo;Installed&rdquo; and &ldquo;not affected&rdquo; count only when the firmware version is given.')
+            + '</div></details>')
+    if assessment_type != 'purchase':
+        more += (f'<input type="hidden" name="assessment_type{suffix}" value="{_esc(assessment_type)}">')
+    return network, more
+
+
+def _carried(state):
+    """The answers this page was assessed with ride along unseen, so the update
+    can report what changed without the server keeping any session."""
+    return '<input type="hidden" name="was" value="1">' + ''.join(
+        f'<input type="hidden" name="was_{key}" value="{_esc(value or "")}">'
+        for key, value in state.items())
+
+
+def _site_form(state):
+    """The questions about one identified product, on its result page."""
+    network, more = _site_fields(**{key: state[key] for key in ('network_exposure', *UNDECLARED)})
+    version = _field('f', 'version', 'Firmware version', state['version'], 'e.g. 3.1.6')
+    if not state['version']:
+        version = version[:-len('</div>')] + '<p class="helper">Left empty, every known flaw counts.</p></div>'
+    return (f'<form class="form-panel" method="get" action="/score"><h2>{SITE_PANEL}</h2>' + _carried(state)
+            + ''.join(f'<input type="hidden" name="{key}" value="{_esc(state[key])}">'
+                      for key in IDENTITY_FIELDS if state[key])
+            + f'<div class="fields">{version}{network}</div>{more}'
+            '<button type="submit">Update result</button></form>')
 
 
 def _score_form(vendor, product, version, order_number='', network_exposure=None,
                 consequence=None, interface='unknown',
                 assessment_type='purchase', remediation='unknown',
-                prerequisites='unknown', update=False, carried=None):
+                prerequisites='unknown', carried=None):
+    """Every detail by hand, for a product the search did not find."""
     using_model = ' open' if (vendor or product) and not order_number else ''
-    # The answers this page was assessed with ride along unseen, so the update
-    # can report what changed without the server keeping any session.
-    hidden = '' if not carried else (
-        '<input type="hidden" name="was" value="1">'
-        + ''.join(f'<input type="hidden" name="was_{key}" value="{_esc(value or "")}">'
-                  for key, value in carried.items()))
-    return ('<form class="form-panel" method="get" action="/score">' + hidden +
-            '<div class="order-field">' + _field('o', 'order_number', 'Manufacturer order number or full product name', order_number,
-                                                 'e.g. 6ES7518-4AX00-1AB0') + '</div>'
-            f'<details class="form-options"{using_model}><summary>Use vendor and model instead</summary>'
-            '<p class="helper">Use these if you do not have an order number. If both are entered, they must agree.</p>'
-            '<div class="candidate-grid">' + _field('v', 'vendor', 'Vendor', vendor, 'e.g. Siemens')
-            + _field('p', 'product', 'Product / model', product, 'e.g. SIMATIC S7-1500')
-            + '</div></details>'
-            + _field('f', 'version', 'Firmware version (optional)', version, 'e.g. 3.1.6')
-            + '<p class="helper">Firmware is the software running on the equipment. Leave blank if unknown; the result will show what still needs checking.</p>'
-            '<section class="site-context"><h3>Network access and operating conditions</h3>'
-            '<p class="helper">These answers are central to the assessment. '
-            'Use Unknown for unverified inputs. ReTrust uses operator-reported evidence; it does not inspect the network.</p>'
-            + _owner_fields(network_exposure, consequence, interface,
-                            assessment_type, remediation,
-                            prerequisites=prerequisites)
-            + '</section>'
-            + ('<p class="helper">Select Update assessment to recalculate after changing any input.</p>' if update else '')
-            + f'<button type="submit">{"Update assessment" if update else "Assess product"} →</button></form>')
+    network, more = _site_fields(network_exposure, consequence, interface, assessment_type,
+                                 remediation, prerequisites=prerequisites)
+    return ('<form class="form-panel" method="get" action="/score">' + (_carried(carried) if carried else '')
+            + _field('o', 'order_number', 'Order number or full product name', order_number,
+                     'e.g. 6ES7518-4AX00-1AB0', suggest='name')
+            + f'<details{using_model}><summary>Use vendor and model instead</summary>'
+            '<p class="helper">If you also enter an order number, they must agree.</p>'
+            '<div class="fields">' + _field('v', 'vendor', 'Vendor', vendor, 'e.g. Siemens', suggest='vendor')
+            + _field('p', 'product', 'Product', product, 'e.g. SIMATIC S7-1500', suggest='product',
+                     vendor_box='v') + '</div></details>'
+            '<div class="fields">' + _field('f', 'version', 'Firmware version (optional)', version, 'e.g. 3.1.6')
+            + network + f'</div>{more}<button type="submit">Check this product</button></form>')
 
 
 def _candidate_rows(params):
@@ -777,57 +827,61 @@ def _compare_page(assess, context, candidates, submitted=False):
         row = filled[i] if i < len(filled) else [''] * len(COMPARISON_FIELDS)
         vendor, product, version, order_number = row[:4]
         network, owner = _candidate_context(row)
-        boxes += (f'<fieldset><legend>Candidate {i + 1}</legend><div class="candidate-grid">'
-                  + _field(f'co{i}', f'order_number_{i}', 'Manufacturer order number', order_number,
+        connection, more = _site_fields(network, suffix=f'_{i}', **owner)
+        boxes += (f'<fieldset><legend>Product {i + 1}</legend><div class="fields">'
+                  + _field(f'cv{i}', f'vendor_{i}', 'Vendor', vendor, 'e.g. Moxa', suggest='vendor')
+                  + _field(f'cp{i}', f'product_{i}', 'Product', product, 'e.g. EDS-405A', suggest='product',
+                           vendor_box=f'cv{i}')
+                  + _field(f'co{i}', f'order_number_{i}', 'Or its order number', order_number,
                            'e.g. 6ES7518-4AX00-1AB0')
-                  + _field(f'cv{i}', f'vendor_{i}', 'Vendor', vendor, 'e.g. Moxa')
-                  + _field(f'cp{i}', f'product_{i}', 'Product / model', product, 'e.g. EDS-405A')
-                  + _field(f'cf{i}', f'version_{i}', 'Firmware (optional)', version, 'e.g. 3.0')
-                  + '</div><h3>Network access and operating conditions</h3>'
-                  + _owner_fields(network, suffix=f'_{i}', **owner) + '</fieldset>')
+                  + _field(f'cf{i}', f'version_{i}', 'Firmware version (optional)', version, 'e.g. 3.0')
+                  + connection + f'</div>{more}</fieldset>')
     form = ('<form method="get" action="/compare">' + boxes
-            + '<p class="helper">Use an order number, or a vendor and model. If you enter both, '
-            'they must agree. Leave unused candidates blank. Another row appears after comparing, '
-            'up to 12 candidates. Each candidate keeps its own site details and fixes.</p>'
-            '<button type="submit">Compare candidates →</button></form>')
-    heading = ('<h1>Compare your candidates</h1><p class="lead">Review products side by side before '
-               'choosing what to buy. Higher scores are more favourable; purchase blockers override the score. '
-               'An engineer still needs to confirm that each product can do the required job.</p>')
+            + f'<button type="submit">Compare</button><p class="helper">Another empty row appears after '
+            f'you compare, up to {MAX_CANDIDATES} products.</p></form>')
+    heading = ('<h1>Compare products</h1><p class="lead">See them side by side, best result first. '
+               'A higher score is better. An engineer still has to confirm that each one can do the job.</p>')
     if not _valid_comparison(filled):
         notice = ('<p class="notice" role="alert">Enter an order number, vendor or product in each '
                   'used candidate row before comparing. Firmware alone does not identify '
                   'a product.</p>' if submitted else '')
         example = ('<p class="helper"><a href="/compare?c=ABB%7CAC%20800M&amp;c=Moxa%7CEDS-405A">'
-                   'Open an example comparison</a>. These examples demonstrate the tool; they are '
-                   'different equipment types, not interchangeable products.</p>')
+                   'See an example comparison</a>, of two different kinds of equipment.</p>')
         return _page('Procurement comparison', heading + notice + form + example)
     entries = _comparison_results(assess, context, filled)
     blocks = [block for block, _, _ in entries]
     stabilities = {id(block[0]): stability for block, _, stability in entries if stability}
     parameters = _comparison_parameters(filled)
-    downloads = '<details><summary>Save or share this comparison</summary><div class="actions">' + ''.join(
-        f'<a class="button secondary" href="/compare.{extension}?{_esc(parameters)}">'
-        f'Download {label} ↓</a>' for extension, label in
-        (('html', 'comparison report'), ('json', 'comparison JSON'), ('csv', 'comparison CSV'))) + '</div></details>'
-    warning = _comparison_warning(filled)
-    return _page('Procurement comparison', heading + warning
-                 + '<details><summary>Edit candidates or add another</summary>' + form + '</details>'
-                 + downloads
-                 + report.body(blocks, stabilities=stabilities, weights=context['weights']),
-                 f'{len(blocks)} candidate(s)')
+    downloads = '<div class="actions">' + ''.join(
+        f'<a class="{style}" href="/compare.{extension}?{_esc(parameters)}">Download {label}</a>'
+        for extension, label, style in (('html', 'report', 'button secondary'),
+                                        ('csv', 'spreadsheet (CSV)', ''), ('json', 'data (JSON)', ''))) + '</div>'
+    return _page('Procurement comparison', heading + _comparison_warning(filled)
+                 + report.body(blocks, stabilities=stabilities, weights=context['weights'], compact=True)
+                 + downloads + '<h2>Change or add products</h2>' + form)
 
 
-def _alternatives_page(connection, assess, vendor, product, version, candidate_pages=None, data_dir="data"):
-    """Same-family candidates, with the same caveat the terminal prints."""
+def _alternatives_page(connection, assess, vendor, product, version, candidate_pages=None, data_dir="data",
+                       order_number=None, network_exposure=None, owner=None):
+    """Same-family candidates, with the same caveat the terminal prints.
+
+    The product asked about keeps every answer. A candidate gets only the two
+    that describe the place it would go, the connection and the impact:
+    reachability, prerequisites and firmware status were checked on one product
+    and say nothing about another.
+    """
+    owner = owner or {}
+    place = {key: value for key, value in (('network_exposure', network_exposure),
+                                           ('consequence', owner.get('consequence'))) if value}
     form = _lookup_form('/alternatives', 'Find alternatives', vendor, product, version)
-    heading = ('<h1>Find other products to review</h1><p class="lead">Explore related products '
-               'from the same manufacturer. Ask an engineer to confirm they can do the same job; '
-               'this is not a recommendation to substitute.</p>')
+    heading = ('<h1>Alternatives</h1><p class="lead">Related products from the same manufacturer. '
+               'This is not a recommendation to substitute: ask an engineer whether they can do the same job.</p>')
     if not (vendor and product):
         return _page('Alternatives', heading + (_lookup_error() if vendor or product else '')
                      + form + _lookup_example('/alternatives', 'Siemens', 'SIMATIC S7-1500'))
 
-    subject, resolution, _ = assess(vendor, product, version or None)
+    subject, resolution, _ = _run_assessment(assess, vendor, product, version, order_number,
+                                             network_exposure, owner)
     named = resolution.matches[0] if resolution.matches else None
     family_vendor = named.vendor if named else vendor
     family_name = named.name if named else product
@@ -835,17 +889,20 @@ def _alternatives_page(connection, assess, vendor, product, version, candidate_p
         return _page('Alternatives', heading + form
                      + f'<p class="notice">{_esc(resolution.reason)}. '
                      '<a href="/">Search for the exact model</a> and try again.</p>')
-    body = heading + _lookup_controls(form, True)
-    shown = "no score" if subject.score is None else f"{report.score_label(subject)}/100"
-    body += (f'<div class="tw"><p><b>{_esc(subject.product)}</b> &mdash; '
-             f'{_esc(subject.verdict)}, {shown}.</p></div>')
+    body = webui.TABS + heading
+    blocked = report.why_blocked(subject)[0]
+    shown = (f'blocked. {blocked}' if blocked else
+             "no score" if subject.score is None else f"{report.score_label(subject)}/100")
+    body += (f'<div class="tw"><p><b>{_esc(subject.product)}</b>: '
+             f'{_esc(subject.verdict)}, {_esc(shown) if blocked else shown}.</p></div>')
 
     excluded = {normalize_name(m.name) for m in resolution.matches}
     def candidate_list():
         return alternatives.find(
             connection, family_vendor, family_name,
-            lambda v, p: assess(v, p), limit=8, exclude=excluded)
-    if candidate_pages is None:
+            lambda v, p: assess(v, p, **place), limit=8, exclude=excluded)
+    # Somebody's answers never enter the shared cache.
+    if candidate_pages is None or place:
         options, skipped = candidate_list()
     else:
         # Candidate assessments deliberately have no selected firmware or
@@ -862,10 +919,15 @@ def _alternatives_page(connection, assess, vendor, product, version, candidate_p
         data = json.loads(candidate_pages.get(key, encoded_candidates))
         options = [alternatives.Option(**option) for option in data['options']]
         skipped = data['skipped']
-    body += '<p>Open a product name to check its exact model and firmware with your engineer.</p>'
     if version:
         body += (f'<p class="notice">Your original product uses firmware {_esc(version)}. '
                  'Alternatives have no firmware specified. Check each version before comparing scores.</p>')
+    if place:
+        given = ' and '.join({'network_exposure': 'network exposure', 'consequence': 'operational impact'}[key]
+                             for key in place)
+        body += (f'<p class="notice">Your answer{"s" if len(place) > 1 else ""} for {given} '
+                 f'{"are" if len(place) > 1 else "is"} used for every product here. '
+                 'Answers you checked on one product are not carried to another.</p>')
 
     if options:
         if any(o.provisional for o in options):
@@ -874,7 +936,8 @@ def _alternatives_page(connection, assess, vendor, product, version, candidate_p
         rows = "".join(
             f'<tr><td><a href="/score?vendor='
             f'{urllib.parse.quote(family_vendor)}&amp;product='
-            f'{urllib.parse.quote(o.name)}">'
+            f'{urllib.parse.quote(o.name)}'
+            f'{"".join(f"&amp;{key}={urllib.parse.quote(value)}" for key, value in place.items())}">'
             f'{_esc(o.product)}</a></td>'
             f'<td style="color:{report.VERDICT_COLOR.get(o.verdict, report.INERT)};'
             f'font-weight:700">{_esc(o.verdict)}</td>'
@@ -882,10 +945,10 @@ def _alternatives_page(connection, assess, vendor, product, version, candidate_p
             for o in options)
         body += ('<div class="tw" tabindex="0" role="region" aria-label="Alternative products; scroll sideways for more columns">'
                  '<p class="table-scroll-hint">Scroll sideways to see all columns →</p>'
-                 '<table><thead><tr><th>Product — open for an assessment</th>'
+                 '<table><thead><tr><th>Product</th>'
                  '<th>Verdict</th><th class="n">Score / 100</th><th class="n">Known vulnerabilities</th></tr></thead>'
                  f'<tbody>{rows}</tbody></table></div>')
-        if subject.score is not None and not subject.provisional and not any(o.provisional for o in options):
+        if subject.score is not None and not blocked and not subject.provisional and not any(o.provisional for o in options):
             better = sum(1 for o in options if o.score > subject.score)
             body += (f'<p>{better} of {len(options)} scored above '
                      f'{_esc(subject.product)} ({subject.score}/100).</p>')
@@ -899,7 +962,6 @@ def _alternatives_page(connection, assess, vendor, product, version, candidate_p
             body += f'<p class="helper">{count} related product(s) are not shown because they {label}.</p>'
     body += ('<details><summary>What this list can and cannot compare</summary>'
              f'<p>{_esc(alternatives.CAVEAT)}</p></details>')
-    body += _product_next_steps(vendor, product, version)
     return _page(f"Alternatives: {subject.product}", body,
                  f"{len(options)} candidate(s)")
 
@@ -907,9 +969,9 @@ def _alternatives_page(connection, assess, vendor, product, version, candidate_p
 def _timeline_page(connection, vendor, product):
     """The advisory record drawn as a shape, exactly as the terminal draws it."""
     form = _lookup_form('/timeline', 'Show advisory history', vendor, product, product_optional=True)
-    heading = ('<h1>Advisory timeline</h1><p class="lead">See when security notices were published '
-               'and whether they offered a fix. More notices can reflect better reporting; '
-               'a quiet year does not prove that equipment is secure.</p>')
+    heading = ('<h1>Past security notices</h1><p class="lead">When notices were published, and whether '
+               'they offered a fix. More notices can mean better reporting, and a quiet year does not '
+               'prove that equipment is secure.</p>')
     if not vendor:
         return _page('Timeline', heading + ('<p class="notice" role="alert">Enter the manufacturer to show its history.</p>' if product else '')
                      + form + _lookup_example('/timeline'))
@@ -919,7 +981,7 @@ def _timeline_page(connection, vendor, product):
         resolution = match.resolve(connection, vendor=vendor, product=product)
         if not resolution.resolved:
             return _page('Timeline', heading + form +
-                         f'<p class="empty">{_esc(resolution.reason)}. <a href="/">Find the exact model in Explore</a>.</p>')
+                         f'<p class="empty">{_esc(resolution.reason)}. <a href="/">Search for the exact model</a>.</p>')
         subject = f'{vendor} {product}'.strip()
         line = timeline.build(connection, [(m.advisory_id, m.product_id)
                                            for m in resolution.matches])
@@ -928,15 +990,17 @@ def _timeline_page(connection, vendor, product):
         if key is None:
             return _page("Timeline", heading + form +
                          f'<p class="empty">vendor {_esc(vendor)} does not '
-                         'appear in the available data. Check the spelling or search in Explore.</p>')
+                         'appear in the available data. Check the spelling or <a href="/">search for a product</a>.</p>')
         subject, line = vendor, timeline.for_vendor(connection, key)
-    body = heading + _lookup_controls(form, True, 'Change manufacturer or product')
+    body = webui.TABS + heading if product else heading + _lookup_controls(form, True, 'Change manufacturer')
     if product:
         body += (f'<p class="helper">History combines {resolution.product_count} matched product name(s). '
                  'Use the exact model to narrow the selection.</p>')
     body += webviews.advisory_history(subject, line)
     if product:
-        body += _product_next_steps(vendor, product)
+        maker = urllib.parse.quote(resolution.matches[0].vendor)
+        body += (f'<p>See also <a href="/timeline?vendor={maker}">all notices from this manufacturer</a> and '
+                 f'<a href="/vendor?name={maker}">its supplier checks and certificates</a>.</p>')
     return _page(f"Timeline: {subject}", body)
 
 
@@ -950,44 +1014,41 @@ def _annex_data(connection, assess, dossier, context, vendor, product, version):
 
 
 def _annex_text(connection, assess, dossier, context, vendor, product, version):
-    """The annex as bare text: what actually gets pasted into an RFQ.
+    """The message as a text file to keep or attach.
 
-    Returned as text/plain so "select all, copy" needs no care about markup,
-    and a procurement template can curl it straight into a document.
+    A download, not a page: a browser shows bare text in its own colors, which
+    came out black beside a white site.
     """
     if not (vendor or product):
-        return "Give vendor and product: /annex.txt?vendor=...&product=..."
+        return PlainText("Give vendor and product: /annex.txt?vendor=...&product=...")
     assessment, _, items = _annex_data(connection, assess, dossier, context, vendor, product, version)
-    return questions.format_report(assessment.product, items)
+    # The mark at the start keeps product names readable in older editors.
+    return Download('\ufeff' + questions.format_message(assessment.product, items).replace('\n', '\r\n'),
+                    _file_name(assessment.product) + '-questions.txt', 'text/plain')
 
 
 def _annex_page(connection, assess, dossier, context, vendor, product, version):
-    """The RFQ security annex, as text a buyer pastes into a request."""
+    """The supplier questions, as a message a buyer pastes into a mail."""
     form = _lookup_form('/annex', 'Prepare supplier questions', vendor, product, version)
-    heading = ('<h1>Questions to send your supplier</h1><p class="lead">Prepare questions '
-               'for your email or quotation request. Ask for written answers and evidence, '
-               'then have your technical team review the replies.</p>')
+    heading = ('<h1>Supplier questions</h1><p class="lead">Send this message to the seller before '
+               'you buy. The questions come from the known flaws of this product.</p>')
     if not (vendor and product):
-        return _page('RFQ annex', heading + (_lookup_error() if vendor or product else '')
+        return _page('Supplier questions', heading + (_lookup_error() if vendor or product else '')
                      + form + _lookup_example('/annex', 'Moxa', 'EDS-405A'))
 
     assessment, resolution, items = _annex_data(connection, assess, dossier, context, vendor, product, version)
-    annex = questions.format_report(assessment.product, items)
     text_query = (f"vendor={urllib.parse.quote(vendor)}"
                   f"&amp;product={urllib.parse.quote(product)}"
                   + (f"&amp;version={urllib.parse.quote(version)}" if version
                      else ""))
-    body = heading + _lookup_controls(form, True)
+    body = (webui.TABS if resolution.resolved else '') + heading
     if not resolution.resolved:
-        body += ('<p class="notice"><b>Product not matched.</b> These are starting questions '
+        body += form + ('<p class="notice"><b>Product not matched.</b> These are starting questions '
                  'to confirm its identity and security information. They are not findings about this product.</p>')
-    body += (f'<div class="actions"><a class="button" href="/annex.txt?{text_query}">Open text to copy</a></div>'
-             '<p class="helper">In the text version, select all and copy into your email or quotation request. '
-             'ReTrust does not send anything to the supplier.</p>'
-             + webviews.supplier_questions(assessment.product, items)
-             + '<details><summary>Complete text and technical reasons</summary>'
-             f'<pre class="tw" style="white-space:pre-wrap">{_esc(annex)}</pre></details>')
-    return _page(f'Annex: {assessment.product}', body)
+    body += (webviews.supplier_questions(assessment.product, items)
+             + f'<div class="actions"><a class="button" href="/annex.txt?{text_query}">Download as a text file</a></div>'
+             '<p class="helper">ReTrust does not send anything to the seller.</p>')
+    return _page(f'Supplier questions: {assessment.product}', body)
 
 
 def _select(name, label, options, chosen):
@@ -1033,8 +1094,7 @@ def _ssvc_page(connection, assess, vendor, product, version,
                  heading + _lookup_controls(form, True, 'Change product or response settings') + webviews.response_priority(
                      assessment.product, decisions, exposure, automatable, impact,
                      undecided=sum(1 for f in findings if not f.decided),
-                     kev_loaded=any(p['source'] == 'CISA KEV' for p in index_module.provenance(connection)))
-                 + _product_next_steps(vendor, product, version))
+                     kev_loaded=any(p['source'] == 'CISA KEV' for p in index_module.provenance(connection))))
 
 
 def _lev_page(connection, assess, vendor, product):
@@ -1054,7 +1114,7 @@ def _lev_page(connection, assess, vendor, product):
     if not resolution.resolved:
         return _page("LEV", heading + form +
                      f'<p class="empty">{_esc(resolution.reason)}. Check the name or '
-                     '<a href="/">find the product in Explore</a>.</p>')
+                     '<a href="/">search for the product</a>.</p>')
     cves = sorted({f.cve for f in findings})
     history = index_module.epss_history(connection, cves)
     signals = {f.cve: f for f in findings}
@@ -1065,13 +1125,12 @@ def _lev_page(connection, assess, vendor, product):
                  heading + _lookup_controls(form, True) + webviews.exploitation(
                      assessment.product, estimates,
                      corpus_share=corpus_share,
-                     kev_loaded=any(p['source'] == 'CISA KEV' for p in index_module.provenance(connection)))
-                 + _product_next_steps(vendor, product))
+                     kev_loaded=any(p['source'] == 'CISA KEV' for p in index_module.provenance(connection))))
 
 
 def _vendor_page(connection, dossier, context, name):
     form = ('<form class="lookup-form" method="get" action="/vendor">'
-            + _field('n', 'name', 'Manufacturer', name, 'e.g. ABB, Siemens or Moxa', required=True)
+            + _field('n', 'name', 'Manufacturer', name, 'e.g. ABB, Siemens or Moxa', required=True, suggest='vendor')
             + '<button type="submit">View manufacturer profile</button></form>')
     heading = ('<h1>Vendor profile</h1><p class="lead">Check a manufacturer’s published '
                'security notices, supplier restrictions and certification records. '
@@ -1084,12 +1143,12 @@ def _vendor_page(connection, dossier, context, name):
                             certificates=context["certificates"])
     body = heading + _lookup_controls(form, True, 'Change manufacturer') + webviews.vendor_profile(profile)
     if not profile.known:
-        body += '<p><a href="/">Check the manufacturer spelling in Explore</a>, or ask the supplier for its published security notices.</p>'
+        body += '<p><a href="/">Search for the manufacturer</a>, or ask the supplier for its published security notices.</p>'
     if profile.known:
         body += (f'<p class="empty"><a href="/?q={urllib.parse.quote(name)}">'
                  "Search this vendor's products</a> &middot; "
                  f'<a href="/timeline?vendor={urllib.parse.quote(name)}">'
-                 "Advisory timeline</a></p>")
+                 "Past notices</a></p>")
     return _page(f"Vendor: {name}", body)
 
 
@@ -1109,48 +1168,31 @@ def _about_page(stats, provenance, host, port):
     sources = "".join(
         f"<tr><td>{_esc(p['source'])}</td><td>{_esc(p['detail'])}</td>"
         f"<td class=\"n\">{_esc(p['captured'])}</td></tr>" for p in provenance)
-    return _page("About", f"""<h1>Data &amp; methodology</h1>
-<p class="lead">Understand the recommendation, check the evidence, and see
-which information is still missing.</p>
-<details><summary>Which page should I use?</summary>
+    return _page("About", f"""<h1>How it works</h1>
+<p class="lead">ReTrust reads public security notices about industrial equipment and turns them
+into a buying recommendation. New here? <a href="/demo">Take the guided demo</a>.</p>
+<h2>What the result means</h2>
 <dl class="term-list">
-<dt><a href="/">Explore</a></dt><dd>Find the exact manufacturer and model from an order number or product name.</dd>
-<dt><a href="/score">Assess a product</a></dt><dd>Get a procurement recommendation and see the evidence and supplier checks behind it.</dd>
-<dt><a href="/compare">Compare candidates</a></dt><dd>Review a shortlist side by side using the firmware and site details for each product.</dd>
-<dt><a href="/vendor">Vendor profile</a></dt><dd>Review a manufacturer’s published security notices, restrictions and certificates.</dd>
-<dt><a href="/timeline">Advisory timeline</a></dt><dd>See when security notices appeared and whether they offered fixes.</dd>
-<dt><a href="/alternatives">Find alternatives</a></dt><dd>Find related products for an engineer to evaluate for suitability.</dd>
-<dt><a href="/annex">Supplier questions</a></dt><dd>Prepare questions to copy into an email or quotation request.</dd>
-<dt><a href="/ssvc">Response priority</a></dt><dd>Discuss suggested fix timings with your security and operations teams.</dd>
-<dt><a href="/lev">Exploitation estimate</a></dt><dd>Compare estimated past attacks on known weaknesses with confirmed public records.</dd>
-<dt><a href="/demo">Guided demo</a></dt><dd>Walk through an example purchase decision.</dd>
-</dl></details>
-<h2>What the recommendation means</h2>
-<dl class="term-list">
-<dt>PREFER — consider for your shortlist</dt><dd>Complete the supplier checks and confirm that the product is suitable before approving a purchase.</dd>
-<dt>CONDITIONAL — review before deciding</dt><dd>Ask your technical team to review the risks and missing information.</dd>
-<dt>AVOID — advised against purchase</dt><dd>A purchase blocker or a low score makes this an unfavourable assessment. Read the stated reasons.</dd>
-<dt>VERIFY — technical checks needed</dt><dd>Resolve missing network, consequence or firmware evidence before choosing. A provisional range shows what remains uncertain; a product with no evidence at all gets the full range, with its low end as the headline.</dd>
+<dt>PREFER</dt><dd>A good candidate. Finish the supplier checks before you approve the purchase.</dd>
+<dt>CONDITIONAL</dt><dd>Possible, once your technical team has reviewed the listed risks.</dd>
+<dt>AVOID</dt><dd>Advised against, either because the score is under 60 or because the product is blocked.</dd>
+<dt>Blocked</dt><dd>One fact stops the purchase whatever the score would be, so the reason is shown in place of the
+number. For example, attackers already use one of its flaws, or its maker is on a restricted list.</dd>
+<dt>VERIFY</dt><dd>Something still has to be checked first. The score is shown as a range until it is.</dd>
 </dl>
-<section class="panel"><h2>How a verdict is reached</h2>
+<h2>How the score is worked out</h2>
 <ol class="steps">
-<li><span class="step-number">1</span><div><b>Identify the exact product</b>
-<p>Use the order number from the supplier’s quotation and add the firmware version.
-If ReTrust cannot match the product, it reports VERIFY across the full range. Unconfirmed firmware
-ranges remain visible for review.</p></div></li>
-<li><span class="step-number">2</span><div><b>Check for purchase blockers</b>
-<p>Confirmed exploitation affecting the device firmware and supplier restrictions can
-trigger AVOID. A blocker overrides the numerical score. Issues reported only in
-bundled software are flagged separately for technical review.</p></div></li>
-<li><span class="step-number">3</span><div><b>Combine four kinds of evidence</b>
-<p>The default score weighs exposure safety (60%), available fixes (20%), vendor
-security practices (15%) and certification evidence (5%). Where the equipment sits on
-the network is recorded as context and never moves the score: a network zone does not
-establish that an attacker can reach a particular weakness. Reachability is read from
-each weakness&rsquo;s own CVSS attack vector and the conditions it demands, narrowed only by
-what you have verified. Missing evidence and operator assumptions are shown with the
-result.</p></div></li>
-</ol></section>
+<li><b>Find the exact product.</b> The order number is the surest way, and the firmware version decides which
+flaws apply. If the product cannot be matched, there is no score.</li>
+<li><b>Look for purchase blockers.</b> A flaw in the firmware that is known to be used in attacks, or a supplier on a
+restricted list, means AVOID whatever the score. Flaws reported only in bundled software are listed for review instead.</li>
+<li><b>Combine four things:</b> exposure safety (60%), available fixes (20%), the vendor&rsquo;s security
+practices (15%) and certification evidence (5%).</li>
+<li><b>Count how it is connected.</b> A direct Internet connection lowers the score, rules out PREFER, and means AVOID
+while a critical flaw needing no login is open. Vendor remote access and a link to the office network lower it by less.
+An isolated network earns no credit, because that alone does not show an attacker cannot get in. Whether a flaw can be reached is
+read from its own CVSS attack vector and conditions, narrowed only by what you have verified.</li>
+</ol>
 <details class="vector"><summary>Scoring formula and its limits</summary>
 <p><code>S = E^0.60 × P^0.20 × V^0.15 × C^0.05</code>, using scores from 1 to 100.
 E is exposure safety, P is available fixes, V is vendor practices, and C is certification evidence.
@@ -1158,37 +1200,47 @@ These are the default weights; individual reports show the weights actually used
 <p><code>Z = T × I × A × H × U; R = min(1, Z1 + 0.20Z2 + 0.10Z3); E = 100(1 − R)</code>.
 The highest-risk review unit counts fully; only the next two add weight. T uses the maximum of KEV, LEV and EPSS,
 floored for the equipment's service life by how the flaw is reached (wormable .50, other network .30, local .15,
-physical .05). I is the CVSS base score divided by 10.
+physical .05). On equipment directly on the Internet the floor for a flaw with a Network attack vector is .90
+when wormable and .60 otherwise; with vendor remote access .70 and .45; with an IT–OT connection .60 and .40. I is the CVSS base score divided by 10.
 A is 1 for a feasible attack path, 0 for a verified block, or an unresolved range.
 H is the credible operational consequence; U records whether the selected firmware remains affected.
-Network topology is context, not a fractional discount. Missing inputs produce VERIFY and a provisional range.
+Network topology is never a discount. Missing inputs produce VERIFY and a provisional range.
 Repeated advisories for a CVE count once; distinct CVEs are not proof of independent paths.</p>
-<p>A part with no measurable evidence is excluded and the remaining weights are adjusted.
+<p>If patch, vendor or certification evidence is missing, that part keeps its weight and counts
+as a neutral 50, so missing evidence never raises the score.
 Each measured pillar participates in the weighted product. Purchase blockers still override the score.
 An 80/100 score does not mean the product is 80% secure or predict the chance of a compromise.</p></details>
 <p><a href="/formula-check.json">Download the all-product deployment formula check</a>.
 It records the checked product count, input scenarios, code build and data fingerprint.
 A failed check blocks deployment; missing or outdated checks are identified in the download.</p>
-<h2>Common terms in plain language</h2>
+<h2>For security teams</h2>
+<ul class="steps"><li><a href="/ssvc">Response priority</a>: which flaws to fix first on equipment you already have.</li>
+<li><a href="/lev">Past exploitation estimate</a>: how likely it is that known flaws were already used in attacks.</li>
+<li><a href="/vendor">Vendor profile</a>: one manufacturer&rsquo;s notices, supplier checks and certificates.</li></ul>
+<h2>Terms and data</h2>
+<details><summary>Common terms in plain language</summary>
 <dl class="term-list"><dt>Vulnerability / CVE</dt><dd>A known security weakness. A CVE number is its reference ID.</dd>
 <dt>Severity / CVSS</dt><dd>How serious the weakness could be, rated out of 10. It does not say how likely an attack is.</dd>
 <dt>EPSS</dt><dd>A model estimate of exploitation in the next 30 days, shown as a percentage.</dd>
 <dt>CISA KEV</dt><dd>A public list of vulnerabilities confirmed to have been exploited. A missing entry does not prove no attack happened.</dd>
 <dt>LEV</dt><dd>A model estimate of earlier exploitation, built from historical EPSS scores. It does not show whether your own equipment was attacked.</dd>
-<dt>Firmware</dt><dd>The software running inside the equipment. Its version helps determine which vulnerabilities apply.</dd></dl>
-<h2>Data available in this workspace</h2>
+<dt>Firmware</dt><dd>The software running inside the equipment. Its version helps determine which vulnerabilities apply.</dd></dl></details>
+<details><summary>The data behind the results, and where it came from</summary>
 <div class="tw"><table><thead><tr><th>Holds</th><th class="n">Count</th></tr></thead>
 <tbody>{rows}</tbody></table></div>
-<h2>Where the data came from</h2>
-<div class="tw"><table><thead><tr><th>Source</th><th>What was loaded</th><th class="n">Recorded on</th>
+<div class="tw"><table><thead><tr><th>Source</th><th>What was loaded</th><th class="n">Fetched on</th>
 </tr></thead><tbody>{sources}</tbody></table></div>
 <p class="empty">Certification evidence comes from the ISASecure certified-component,
 -process and -system directories, the Common Criteria certified-products list, and a
 small curated layer for IEC 62443 certificates issued outside those directories
 (each curated entry names its source and says to verify with the certifying body).
-Supplier screening uses the trade.gov Consolidated Screening List and the FCC
-Covered List. {webui.source_note()}</p>
-<h2>What this server does and does not do</h2>
+Supplier screening uses the trade.gov Consolidated Screening List and the
+companies named on the FCC Covered List (names as of {supplychain.COVERED_LIST_AS_OF}, built into ReTrust).
+The FCC has also listed whole kinds of foreign-made equipment, such as drones,
+routers and, since July 2026, power inverters with remote communication and mobile robots.
+Those entries name no company, so ReTrust cannot check them: if you buy this kind of
+equipment, read <a href="https://www.fcc.gov/supplychain/coveredlist">the FCC list</a> itself.</p></details>
+<h2>What this website does and does not do</h2>
 <p>The website displays assessments and downloads. It does not scan devices,
 apply patches or change equipment.</p>
 <details><summary>Technical server safety details</summary><pre style="white-space:pre-wrap">{_esc(SAFETY)}</pre></details>
@@ -1197,6 +1249,10 @@ apply patches or change equipment.</p>
 
 class PlainText(str):
     """A page that is text, not markup. _send switches the content type on it."""
+
+
+class Data(str):
+    """JSON for the one script on these pages, not a page and not a file."""
 
 
 class Download(str):
@@ -1208,8 +1264,100 @@ class Download(str):
         return value
 
 
+def _own_address(address):
+    """A page of this site to return to, never another site and never a header."""
+    if re.fullmatch(r'/(?![/\\])[\x21-\x7e]*', address) and '\\' not in address \
+            and not address.startswith('/theme'):
+        return address
+    return '/'
+
+
+def _file_name(product):
+    """A name that says which product the file is about, safe on any system.
+
+    Every download used to be called retrust-assessment, so the second product
+    saved to the same folder looked like another copy of the first.
+    """
+    plain = unicodedata.normalize('NFKD', re.sub('[™℠®©]', '', product or '')).encode('ascii', 'ignore').decode().lower()
+    words = re.sub(r'[^a-z0-9.]+', '-', plain).strip('-.')[:80].rstrip('-.')
+    return f'retrust-{words or "assessment"}'
+
+
+class InvalidPlan(ValueError):
+    """A plan download needs a list that can be read."""
+
+
 class InvalidComparison(ValueError):
     """A comparison download needs at least one identifiable candidate."""
+
+
+def _plan_rows(text):
+    """Purchase lines from the form, or a message saying what to change."""
+    if len(text) > MAX_PLAN_TEXT:
+        return [], f'This page takes up to {MAX_PLAN_TEXT:,} characters. Use retrust plan for a longer list.'
+    try:
+        rows = batch.parse_pasted(text)
+        for row in rows:
+            planner.quantity(row.get('quantity'), 'Your list, quantity')
+    except (SystemExit, ValueError) as error:
+        return [], str(error)
+    if len(rows) > MAX_PLAN_LINES:
+        return [], (f'This page takes up to {MAX_PLAN_LINES} lines and your list has {len(rows)}. '
+                    'Use retrust plan for a longer list.')
+    return rows, '' if rows else 'Enter at least one product or order number.'
+
+
+def _build_plan(connection, assess, rows):
+    def one(row):
+        owner = {key: row.get(key) or default for key, default in UNDECLARED.items()}
+        fields = [(row.get(key) or '')[:MAX_QUERY] for key in batch.QUERY_FIELDS]
+        return _run_assessment(assess, *fields, row.get('network_exposure'), owner)
+    return planner.build(connection, rows, one)
+
+
+def _plan_page(connection, assess, text, submitted, example):
+    if example:
+        text, submitted = planner.EXAMPLE, True
+    rows, error = _plan_rows(text) if submitted else ([], '')
+    form = (
+        '<form class="form-panel" method="get" action="/plan">'
+        '<label for="list">Purchase list, one product per line</label>'
+        f'<textarea id="list" name="list" rows="9" spellcheck="false" maxlength="{MAX_PLAN_TEXT}" '
+        f'placeholder="{_esc(",".join(batch.PASTED_COLUMNS))}">{_esc(text)}</textarea>'
+        '<p class="helper">Paste rows from a spreadsheet, or type them with commas, in this order: '
+        + ', '.join(name.replace('_', ' ') for name in batch.PASTED_COLUMNS)
+        + '. Leave out what you do not know, but give an order number or a product.</p>'
+        '<details><summary>Other columns</summary><p>Add a header row to use another order or to add columns. '
+        'A network_exposure column marks equipment that is on the internet (internet_ot).</p></details>'
+        '<button type="submit">Plan this purchase</button></form>')
+    title = '<h1>Plan a purchase</h1>'
+    if not rows:
+        return _page('Purchase plan', title
+                     + '<p class="lead">Paste the products on your order. You get the firmware to ask for on '
+                     'each line, and the flaws that more than one of them share.</p>'
+                     + (f'<p class="notice" role="alert">{_esc(error)}</p>' if error else '') + form
+                     + '<p class="helper"><a href="/plan?example=1">Try the example plant</a>: seven products from '
+                     'five vendors, 49 devices.</p>', active='/plan')
+    result = _build_plan(connection, assess, rows)
+    query = _esc(urllib.parse.urlencode({'list': text}))
+    return _page('Purchase plan', f'<style>{planner.CSS}</style>' + title + planner.render_body(result)
+                 + f'<div class="actions"><a class="button secondary" href="/plan.html?{query}">Download report</a>'
+                 f'<a href="/plan.json?{query}">Download data (JSON)</a></div>'
+                 + f'<details><summary>Edit this list</summary>{form}</details>', active='/plan')
+
+
+def _export_plan(connection, assess, context, provenance, path, text):
+    rows, error = _plan_rows(text)
+    if not rows:
+        raise InvalidPlan(error)
+    result = _build_plan(connection, assess, rows)
+    if path.endswith('.html'):
+        return Download(report.render_plan(
+            planner.render_body(result), planner.CSS, provenance=provenance,
+            weights=context['weights'], config_source=context.get('config_source', '')),
+            'retrust-plan.html', 'text/html')
+    return Download(batch.dumps({**planner.to_dict(result), 'provenance': provenance}),
+                    'retrust-plan.json', 'application/json')
 
 
 def _export_comparison(assess, context, provenance, path, candidates):
@@ -1229,7 +1377,9 @@ def _export_comparison(assess, context, provenance, path, candidates):
     if path.endswith('.csv'):
         records = [batch.to_record(block[0], block[1], stability, query)
                    for block, query, stability in entries]
-        return Download(batch.dumps_csv(records, include_queries=True),
+        # Excel reads a CSV as the local code page unless it opens with this mark,
+        # and turned names such as CompactLogix(R) into two wrong characters.
+        return Download('\ufeff' + batch.dumps_csv(records, include_queries=True),
                         'retrust-comparison.csv', 'text/csv')
     records = [batch.to_detail(*block, stability=stability, query=query)
                for block, query, stability in entries]
@@ -1249,6 +1399,7 @@ def _export(assess, context, provenance, path, vendor, product, version, order_n
         network_exposure = None
     block = _run_assessment(assess, vendor, product, version, order_number,
                             network_exposure, owner)
+    filename = _file_name(block[0].product)
     if path.endswith('.json'):
         query = dict(vendor=vendor, product=product, version=version,
                      order_number=order_number, network_exposure=network_exposure)
@@ -1256,11 +1407,11 @@ def _export(assess, context, provenance, path, vendor, product, version, order_n
             'provenance': provenance, 'weights': context['weights'],
             'config_source': context.get('config_source', ''),
             'generated': date.today().isoformat()})
-        return Download(batch.dumps(payload), 'retrust-assessment.json', 'application/json')
+        return Download(batch.dumps(payload), filename + '.json', 'application/json')
     return Download(report.render([block], title='ReTrust procurement assessment',
                     provenance=provenance, weights=context['weights'],
                     config_source=context.get('config_source', '')),
-                    'retrust-assessment.html', 'text/html')
+                    filename + '.html', 'text/html')
 
 
 def build_concurrent_handler(database, assessor, context, dossier, stats, provenance, host, port):
@@ -1446,6 +1597,12 @@ def build_handler(connection, assess, context, dossier, stats, provenance,
             return _export_comparison(assess, context, provenance, path,
                                       _candidate_rows(params))
 
+        # Longer than one field may be: it is the whole list. Refused past its own cap.
+        plan_text = (params.get("list") or [""])[0]
+
+        def export_plan():
+            return _export_plan(connection, assess, context, provenance, path, plan_text)
+
         def score_page():
             return _score_page(connection, assess, context, first("vendor"),
                                first("product"), first("version"), first("order_number"),
@@ -1468,6 +1625,18 @@ def build_handler(connection, assess, context, dossier, stats, provenance,
             snapshot = identity.data_fingerprint(connection, context.get('data_dir', 'data'))
             return public_pages.get((snapshot, date.today().isoformat(), route, *fields), render)
 
+        def alternatives_page():
+            fields = first("vendor"), first("product"), first("version")
+            answers = dict(order_number=first("order_number"), network_exposure=first("network_exposure"),
+                           owner=_owner_from(first))
+            def render():
+                return _alternatives_page(connection, assess, *fields, candidate_pages=public_pages,
+                                          data_dir=context.get('data_dir', 'data'), **answers)
+            if _answered(dict(answers["owner"], order_number=answers["order_number"],
+                              network_exposure=answers["network_exposure"])):
+                return render()
+            return public_page("/alternatives", fields, render)
+
         def formula_validation():
             target = Path(context.get('data_dir', 'data')) / 'formula-validation.json'
             if not target.exists():
@@ -1483,6 +1652,7 @@ def build_handler(connection, assess, context, dossier, stats, provenance,
         routes = {
             "/": lambda: _search_page(connection, stats, first("q")),
             "/healthz": health,
+            "/suggest": lambda: Data(json.dumps(_suggestions(connection, first("q"), first("vendor"), first("kind")))),
             "/formula-check.json": formula_validation,
             "/robots.txt": lambda: PlainText("User-agent: *\nDisallow: /\n"),
             "/demo": _demo_page,
@@ -1494,19 +1664,19 @@ def build_handler(connection, assess, context, dossier, stats, provenance,
             "/compare.html": export_comparison,
             "/compare.json": export_comparison,
             "/compare.csv": export_comparison,
-            "/alternatives": lambda: public_page(
-                "/alternatives", (first("vendor"), first("product"), first("version")),
-                lambda: _alternatives_page(
-                    connection, assess, first("vendor"), first("product"), first("version"),
-                    candidate_pages=public_pages, data_dir=context.get('data_dir', 'data'))),
+            "/plan": lambda: _plan_page(connection, assess, plan_text, "list" in params,
+                                        bool(first("example"))),
+            "/plan.html": export_plan,
+            "/plan.json": export_plan,
+            "/alternatives": alternatives_page,
             "/timeline": lambda: _timeline_page(
                 connection, first("vendor"), first("product")),
             "/annex": lambda: _annex_page(
                 connection, assess, dossier, context,
                 first("vendor"), first("product"), first("version")),
-            "/annex.txt": lambda: PlainText(_annex_text(
+            "/annex.txt": lambda: _annex_text(
                 connection, assess, dossier, context,
-                first("vendor"), first("product"), first("version"))),
+                first("vendor"), first("product"), first("version")),
             "/ssvc": lambda: _ssvc_page(
                 connection, assess, first("vendor"), first("product"), first("version"),
                 first("exposure") or "controlled", first("automatable") or "yes",
@@ -1517,7 +1687,14 @@ def build_handler(connection, assess, context, dossier, stats, provenance,
             "/vendor": lambda: _vendor_page(connection, dossier, context, first("name")),
         }
         route = routes.get(path)
-        return route() if route else None
+        rendered = route() if route else None
+        if type(rendered) is str and webui.TABS in rendered:
+            fields = dict({key: first(key) for key in (*IDENTITY_FIELDS, 'version', 'network_exposure')},
+                          **_owner_from(first))
+            rendered = rendered.replace(webui.TABS, webui.product_tabs(path, _answered(fields)))
+        if type(rendered) is str:
+            rendered = rendered.replace(webui.DATA_DATE, webui.data_date(provenance))
+        return rendered
 
     class Handler(http.server.BaseHTTPRequestHandler):
         server_version = "ReTrust"
@@ -1549,12 +1726,20 @@ def build_handler(connection, assess, context, dossier, stats, provenance,
 
         def _dispatch_get(self, parsed):
             params = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+            if parsed.path == '/theme':
+                self._choose_theme(params)
+                return
             try:
                 page = page_for(parsed.path, params)
             except InvalidComparison as error:
                 self._send(400, _page("Procurement comparison", '<h1>Complete the shortlist</h1>'
                                       f'<p role="alert">{_esc(error)}</p>'
-                                      '<a href="/compare">Edit candidates →</a>'))
+                                      '<a href="/compare">Go back to the list</a>'))
+                return
+            except InvalidPlan as error:
+                self._send(400, _page('Purchase plan', '<h1>Check the purchase list</h1>'
+                                      f'<p role="alert">{_esc(error)}</p>'
+                                      '<a href="/plan">Edit the list</a>', active='/plan'))
                 return
             except Exception as error:
                 # A malformed query is the user's typo, not a crash. The message
@@ -1568,13 +1753,40 @@ def build_handler(connection, assess, context, dossier, stats, provenance,
                 return
             self._send(200, page)
 
+        def _choose_theme(self, params):
+            """Remember light or dark in the reader's browser and go back to their page."""
+            chosen = 'dark' if params.get('to', [''])[0] == 'dark' else 'light'
+            self.send_response(303)
+            self.send_header('Location', _own_address(params.get('back', [''])[0]))
+            self._keep_theme(chosen + webui.JUST_SWITCHED)
+            self.send_header('Content-Length', '0')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.end_headers()
+
+        def _keep_theme(self, value):
+            secure = '; Secure' if self.headers.get('X-Forwarded-Proto', '').lower() == 'https' else ''
+            self.send_header('Set-Cookie', f'{webui.THEME_COOKIE}={value}; Path=/; Max-Age=31536000; '
+                                           f'SameSite=Lax; HttpOnly{secure}')
+
         def _send(self, status, markup):
+            theme = webui.chosen_theme(self.headers.get('Cookie'))
+            # The page shown right after the switch fades to its colors, once.
+            switched = type(markup) is str and webui.theme_cookie(self.headers.get('Cookie')) != theme
+            if type(markup) is str:
+                markup = webui.themed(markup, theme, self.path, switched)
+            elif isinstance(markup, Download) and markup.content_type == 'text/html':
+                markup = Download(markup.replace('<html lang="en">', f'<html lang="en" data-theme="{theme}">', 1),
+                                  markup.filename, markup.content_type)
             payload = markup.encode("utf-8")
             kind = (markup.content_type if isinstance(markup, Download) else
+                    "application/json" if isinstance(markup, Data) else
                     "text/plain" if isinstance(markup, PlainText) else "text/html")
             self.send_response(status)
             self.send_header("Content-Type", f"{kind}; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))
+            if switched:
+                self._keep_theme(theme)
             revision = os.environ.get('RENDER_GIT_COMMIT', '')
             if 7 <= len(revision) <= 40 and all(char in '0123456789abcdef' for char in revision):
                 self.send_header('X-ReTrust-Revision', revision)
@@ -1583,9 +1795,7 @@ def build_handler(connection, assess, context, dossier, stats, provenance,
             # The pages are self-contained, so the strictest policy that still
             # works is the correct one: nothing may be fetched or executed.
             self.send_header("Content-Security-Policy",
-                             "default-src 'none'; style-src 'unsafe-inline'; "
-                             "form-action 'self'; base-uri 'none'; "
-                             "frame-ancestors 'none'")
+                             webui.content_policy(markup))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Frame-Options", "DENY")
             self.send_header("Referrer-Policy", "no-referrer")

@@ -29,6 +29,7 @@ COVERED_VENDORS = [
     "Huawei", "Huawei Technologies Company", "ZTE", "ZTE Corporation",
     "Hikvision", "Hangzhou Hikvision Digital Technology",
     "Dahua", "Dahua Technology", "Hytera", "Kaspersky Lab",
+    "Digitalsystem Technology Inc.", "RETN US LLC",
 ]
 
 
@@ -550,3 +551,12 @@ def test_a_changed_screening_list_is_not_served_from_the_old_rebuild(tmp_path):
     assert index.get(supplychain.screening_key("Second Entity")), "served a stale table"
     assert not index.get(supplychain.screening_key("First Entity")), "kept a removed entity"
     index.close()
+
+
+def test_a_name_added_to_the_built_in_list_reaches_an_old_cache(tmp_path, monkeypatch):
+    (tmp_path / "screening.json").write_text("[]")
+    assert supplychain.screen(supplychain.load(str(tmp_path)), "Newly Listed Co") == ([], [])
+    monkeypatch.setattr(supplychain, "COVERED_LIST", supplychain.COVERED_LIST + [
+        {"name": "Newly Listed Co", "basis": "test", "source": "https://example.org"}])
+    blocking, _ = supplychain.screen(supplychain.load(str(tmp_path)), "Newly Listed Co")
+    assert blocking

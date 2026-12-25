@@ -1,7 +1,9 @@
 """ReTrust V1 exposure: evidence-based T x I x A x H x U with explicit bounds.
 
 Unknown factors are intervals, never guessed fractions. Network topology is
-required context; it cannot establish whether an attack path is reachable.
+required context; it cannot establish whether an attack path is reachable, so
+it never lowers a risk term. A declared route in from outside raises one: see
+ROUTE_FLOORS.
 Duplicate advisory records are grouped by CVE unless an explicit reviewed
 path ID is supplied. A reviewed group uses its greatest contribution, keeping
 repeated evidence from manufacturing independent attack paths.
@@ -43,8 +45,8 @@ REMEDIATIONS = {
 }
 ASSESSMENT_TYPES = {'purchase': 'Procurement assessment', 'installed': 'Installed asset'}
 CONCENTRATION = (1.0, .20, .10)
-NETWORK_QUESTION = ('Answer "Network exposure" -- recorded as context, and'
-                    ' needed before a verdict is given')
+NETWORK_QUESTION = ('Answer "Network exposure" -- a route in from outside lowers the'
+                    ' score, and the answer is needed before a verdict is given')
 
 # A flaw nobody is exploiting this month is not a flaw nobody will exploit over
 # a controller's service life. EPSS forecasts the next thirty days and sits near
@@ -61,6 +63,27 @@ THREAT_FLOORS = {
     'local': ('Needs local execution on the device', .15),
     'physical': ('Needs physical access to the device', .05),
 }
+
+# RT9: the floors above describe a flaw somebody first has to get near. On a
+# device that is directly on the Internet nobody does -- anyone can try, all
+# the time -- and RT8 scored it exactly like the same device on an isolated
+# network. A declared route in therefore raises the floor of the flaws it
+# exposes, those whose CVSS attack vector is Network (or unreadable, since
+# absence of evidence never lowers risk). Adjacent, local and physical flaws
+# need more than a route, so they keep their floor. One direction only: no
+# network answer ever lowers T. Below 1, which stays reserved for a flaw known
+# to be exploited; the magnitudes are policy, like the floors above.
+INTERNET = 'internet_ot'
+# A supplier's remote connection and a link to the office network are routes in
+# as well, with somebody standing in between, so they raise it by less.
+ROUTE_FLOORS = {
+    'it_ot': {'wormable': .60, 'remote': .40},
+    'remote_vendor': {'wormable': .70, 'remote': .45},
+    INTERNET: {'wormable': .90, 'remote': .60},
+}
+ROUTE_NAMES = {'it_ot': 'Linked to the office network',
+               'remote_vendor': 'Open to a supplier\'s remote access',
+               INTERNET: 'Directly on the Internet'}
 
 
 @dataclass(frozen=True)
@@ -129,7 +152,27 @@ def access_profile(finding):
     return 'wormable' if vector.wormable else 'remote'
 
 
-def threat_bounds(finding):
+def route_reachable(finding):
+    """Can a route in from outside carry an attack on this flaw?
+
+    Only the Network attack vector says so. A missing or unreadable vector
+    counts as reachable, on the same rule as access_profile.
+    """
+    vector = cvss.parse(finding.vector) if finding.vector else None
+    return vector is None or vector.attack_vector in (None, 'network')
+
+
+def threat_floor(finding, network=None):
+    """The service-life floor on T, raised by a declared route in."""
+    profile = access_profile(finding)
+    floor = THREAT_FLOORS[profile][1]
+    raised = ROUTE_FLOORS.get(network, {}).get(profile)
+    if raised and route_reachable(finding):
+        floor = max(floor, raised)
+    return floor
+
+
+def threat_bounds(finding, network=None):
     value = threat(finding)
     if value == 1:
         return Bounds(1, 1)
@@ -140,8 +183,12 @@ def threat_bounds(finding):
     # permanently provisional, with E spanning 0-95 whatever the owner answered.
     complete = (getattr(finding, 'kev_available', True)
                 and finding.epss is not None)
-    floor = THREAT_FLOORS[access_profile(finding)][1]
-    return Bounds(max(value or 0.0, floor), max(value if complete else 1.0, floor))
+    floor = threat_floor(finding, network)
+    # An unanswered network question is unknown like any other: T runs from the
+    # floor with no route in to the floor on the open Internet, so leaving it
+    # blank can never read better than the worst answer.
+    ceiling = threat_floor(finding, INTERNET) if network is None else floor
+    return Bounds(max(value or 0.0, floor), max(value if complete else 1.0, ceiling))
 
 
 def severity(finding):
@@ -257,7 +304,7 @@ def factors(finding, consequence=None, interface='unknown', assessment_type='pur
     prerequisites = review.get('prerequisites', prerequisites)
     remediation = review.get('remediation', remediation)
     h = impact(finding, consequence)
-    return {'T': threat_bounds(finding),
+    return {'T': threat_bounds(finding, network),
             'I': severity(finding),
             'A': reach_bounds(finding, interface, network, prerequisites),
             'H': Bounds(0, 1) if h is None else Bounds(h, h),
@@ -286,6 +333,38 @@ def concentrate(risks):
     if any(not 0 <= value <= 1 for value in risks):
         raise ValueError('Path contributions must be between 0 and 1')
     return min(1.0, sum(w * z for w, z in zip(CONCENTRATION, sorted(risks, reverse=True))))
+
+
+CRITICAL = .9
+
+
+def internet_critical(paths):
+    """Critical flaws anyone on the Internet could use without a login.
+
+    Returns (possible, certain) CVE lists. A flaw is possible unless it is
+    verified blocked or fixed, and certain once reachability and firmware are
+    both established. Read from the analysed paths, so a reviewed finding is
+    judged on its review.
+    """
+    possible, certain = set(), set()
+    for path in paths:
+        for item in path['inputs']:
+            factors = item['factors']
+            if not item['wormable'] or factors['I'][1] < CRITICAL:
+                continue
+            if factors['A'][1] and factors['U'][1]:
+                possible.add(item['cve'])
+                if factors['A'][0] and factors['U'][0]:
+                    certain.add(item['cve'])
+    return sorted(possible), sorted(certain)
+
+
+def _route_evidence(findings, network):
+    exposed = len({f.cve for f in findings if route_reachable(f)})
+    floors = ROUTE_FLOORS[network]
+    return (f'{ROUTE_NAMES[network]}: {exposed} CVE(s) can be attacked over the network, so their'
+            f' threat floor is {floors["wormable"]:.2f} without a login or user action'
+            f' and {floors["remote"]:.2f} otherwise')
 
 
 def analyse(findings, consequence=None, interface='unknown', assessment_type='purchase',
@@ -329,11 +408,14 @@ def analyse(findings, consequence=None, interface='unknown', assessment_type='pu
         measured += sum(v.resolved for v in values.values())
         total += len(values)
         absent = [name for name, bounds in values.items() if not bounds.resolved]
+        if network is None and 'T' in absent and threat_bounds(finding, INTERNET).resolved:
+            absent.remove('T')      # only the network answer is missing, and it is asked for below
         if not z.resolved:
             for name in absent:
                 unresolved[name].add(finding.cve)
         group['inputs'].append({'cve': finding.cve, 'advisory': finding.advisory_id,
                                 'factors': {name: bounds.values() for name, bounds in values.items()},
+                                'wormable': access_profile(finding) == 'wormable',
                                 'missing': absent, 'kev': bool(finding.in_kev),
                                 'kev_available': getattr(finding, 'kev_available', True),
                                 'lev': finding.lev, 'epss': finding.epss,
@@ -440,6 +522,7 @@ def analyse(findings, consequence=None, interface='unknown', assessment_type='pu
                 'Default units are CVEs; independence of different CVEs is not established by this grouping',
                 f'Exposure safety range: {100*(1-r_max):.1f}–{100*(1-r_min):.1f}/100',
                 f'Network context: {network or "Unknown"}; topology alone does not prove reachability',
+                *([_route_evidence(findings, network)] if network in ROUTE_FLOORS else []),
                 *([f'LEV is not available for {no_lev} of {len(findings)} finding(s); T uses KEV and EPSS only. Load the EPSS history to add LEV'] if no_lev else []),
                 'Z = T × I × A × H × U. T = max(KEV, LEV, EPSS, service-life floor by attack vector); I = CVSS base / 10; A is verified reachability; H is declared credible OT consequence; U is unremediated applicability']
     evidence.extend(inapplicable)

@@ -1,18 +1,18 @@
 {
   "generated_by": "retrust",
-  "schema": 1,
+  "schema": 3,
   "eval": {
     "identifiers": {
-      "total": 28951,
+      "total": 30435,
       "cpe": 60,
-      "declared_order_number": 8211,
-      "recovered_order_number": 1364,
-      "order_number": 9575,
-      "vendor": 28947,
-      "name": 28951
+      "declared_order_number": 8933,
+      "recovered_order_number": 1365,
+      "order_number": 10298,
+      "vendor": 30431,
+      "name": 30435
     },
-    "version_coverage": 0.9491,
-    "decidable_accuracy": 0.968,
+    "version_coverage": 0.9502,
+    "decidable_accuracy": 0.9682,
     "round_trip": {
       "sample": 4000,
       "precision": 0.9985,
@@ -26,25 +26,26 @@
   "provenance": [
     {
       "source": "CISA KEV",
-      "detail": "1,726 entries",
-      "captured": "2026-09-28"
+      "detail": "1,867 entries, published 2026-12-23",
+      "captured": "2026-12-24"
     },
     {
       "source": "CISA OT advisories (CSAF 2.0)",
-      "detail": "3,937 advisories, 28,951 products",
-      "captured": "2026-09-28"
+      "detail": "4,066 advisories, 30,435 products, newest published 2026-12-17",
+      "captured": "2026-12-24"
     },
     {
       "source": "FIRST EPSS",
-      "detail": "12,031 scores",
-      "captured": "2026-09-28"
+      "detail": "12,845 scores, published 2026-12-23",
+      "captured": "2026-12-24"
     },
     {
       "source": "FIRST EPSS history",
-      "detail": "67 daily snapshots, 512,271 scores",
-      "captured": "2026-09-28"
+      "detail": "70 daily snapshots, 552,656 scores, newest 2026-12-14",
+      "captured": "2026-12-24"
     }
   ],
+  "source_build": "d44fd3a39f1e",
   "results": [
     {
       "query": "Siemens SIMATIC S7-1500",

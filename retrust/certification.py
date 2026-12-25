@@ -158,29 +158,40 @@ def refresh(data_dir="data", include_common_criteria=True):
 # vendors, so the well-documented ones are carried here, each with a pointer
 # to where the claim can be checked. Curated means curated: verify with the
 # certifying body before relying on an entry, and the detail line says so.
+_SIEMENS = ("https://assets.new.siemens.com/siemens/assets/api/"
+            "uuid:90f1bec9-a41d-404d-bb55-e74318810da3/"
+            "Certificate-IEC-62443-4-2-SIMATIC-S7-1500.pdf")
+_ROCKWELL = ("https://www.rockwellautomation.com/en-us/trust-center/"
+             "product-security-certifications.html")
+_VERIFY = " | curated entry -- verify with the certifying body"
+
+
+def _curated(scheme, vendor, source, detail, *products):
+    return [{"scheme": scheme, "vendor": vendor, "product": product,
+             "detail": detail + _VERIFY, "source": source}
+            for product in products or ("",)]
+
+
+# Read on 24 December 2026: the Siemens certificate itself, and Rockwell's own
+# list, which names the products but not the certifying body.
 CURATED = [
-    {"scheme": "IEC 62443-4-1", "vendor": "Siemens", "product": "",
-     "detail": "TUV SUD certified development process | curated entry --"
-               " verify with the certifying body",
-     "source": "https://www.siemens.com/global/en/products/automation/"
-               "topic-areas/industrial-cybersecurity.html"},
-    {"scheme": "IEC 62443-4-2", "vendor": "Siemens",
-     "product": "SIMATIC S7-1500",
-     "detail": "TUV SUD certified component family | curated entry -- verify"
-               " with the certifying body",
-     "source": "https://www.siemens.com/global/en/products/automation/"
-               "topic-areas/industrial-cybersecurity.html"},
-    {"scheme": "IEC 62443-4-1", "vendor": "Rockwell Automation", "product": "",
-     "detail": "TUV Rheinland certified development process | curated entry --"
-               " verify with the certifying body",
-     "source": "https://www.rockwellautomation.com/en-us/capabilities/"
-               "industrial-security.html"},
-    {"scheme": "IEC 62443-4-2", "vendor": "Rockwell Automation",
-     "product": "ControlLogix 5580",
-     "detail": "TUV Rheinland certified component | curated entry -- verify"
-               " with the certifying body",
-     "source": "https://www.rockwellautomation.com/en-us/capabilities/"
-               "industrial-security.html"},
+    *_curated("IEC 62443-4-1", "Siemens", _SIEMENS,
+              "TUV SUD certified development process, valid to 23 October 2027"),
+    *_curated("IEC 62443-4-2", "Siemens", _SIEMENS,
+              "TUV SUD certified, firmware 3.1 or later, valid to 23 October 2027",
+              "SIMATIC S7-1500"),
+    *_curated("IEC 62443-4-2", "Siemens", _SIEMENS,
+              "TUV SUD certified, firmware 1.0 or later, valid to 23 October 2027",
+              "SIMATIC S7-1200 G2"),
+    *_curated("IEC 62443-4-2", "Siemens", _SIEMENS,
+              "TUV SUD certified, version 30.1 or later, valid to 23 October 2027",
+              "SIMATIC S7-1500 Software Controller"),
+    *_curated("IEC 62443-4-1", "Rockwell Automation", _ROCKWELL,
+              "Certified development process, maturity level 4"),
+    *_curated("IEC 62443-4-2", "Rockwell Automation", _ROCKWELL,
+              "Certified component on Rockwell's own list",
+              "ControlLogix 5580", "CompactLogix 5380", "Stratix 5200",
+              "Stratix 5800", "PowerFlex 755T", "PowerFlex 6000T"),
 ]
 
 

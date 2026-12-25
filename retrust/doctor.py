@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
+from . import index
+
 # Days after which a source is called stale, set from how often it is
 # published: KEV moves weekly, EPSS daily, the screening and certification
 # lists at most monthly.
@@ -52,9 +54,19 @@ def _age_days(path):
     return (datetime.now() - datetime.fromtimestamp(p.stat().st_mtime)).days
 
 
-def _aged(name, path, limit, fix, what):
-    """A file that is expected to exist and to be reasonably fresh."""
+def _aged(name, path, limit, fix, what, held=None):
+    """A file that is expected to exist and to be reasonably fresh.
+
+    `held` is the index's own record of the same source. A restored snapshot
+    has the index and not the raw downloads, and its scores do use that data,
+    so the record decides when the file is absent.
+    """
     age = _age_days(path)
+    if age is None and held:
+        age = (date.today() - date.fromisoformat(held["captured"])).days
+        state = "ok" if age <= limit else "stale"
+        return Check(name, state, f"in the index: {held['detail']}, fetched"
+                     f" {held['captured']}", "" if state == "ok" else fix)
     if age is None:
         return Check(name, "missing", f"{path} is absent -- {what}", fix)
     if age > limit:
@@ -69,6 +81,7 @@ def run(data_dir="data", db_path="data/retrust.db"):
     """Every check, in the order a reader should think about them."""
     checks = []
     data = Path(data_dir)
+    held = {}                  # what the index says it was built from, by source
 
     # The index itself. Everything else is pointless without it.
     try:
@@ -77,6 +90,7 @@ def run(data_dir="data", db_path="data/retrust.db"):
         counts = {r[0]: r[1] for r in connection.execute(
             "SELECT 'advisories', COUNT(*) FROM advisory "
             "UNION ALL SELECT 'products', COUNT(*) FROM product")}
+        held = {row["source"]: row for row in index.provenance(connection)}
         if counts.get("advisories"):
             checks.append(Check("index", "ok",
                                 f"{counts['advisories']:,} advisories, "
@@ -104,6 +118,9 @@ def run(data_dir="data", db_path="data/retrust.db"):
                 f"{files:,} files on disk against {counts['advisories']:,} "
                 "advisories indexed -- the corpus has grown since the ingest",
                 "retrust ingest --csaf data/CSAF"))
+    elif "CISA OT advisories (CSAF 2.0)" in held:
+        checks.append(Check("corpus", "ok", "in the index; the original files are"
+                            " only needed to rebuild it or run `retrust verify`"))
     else:
         checks.append(Check("corpus", "missing", f"{corpus} is absent",
                             "retrust setup"))
@@ -121,15 +138,19 @@ def run(data_dir="data", db_path="data/retrust.db"):
 
     # The exploitation signals, at their own cadences.
     checks.append(_aged("KEV feed", data / "kev.json", AGE_LIMITS["kev"],
-                        "retrust setup --force", "the KEV gate cannot fire"))
+                        "retrust setup --force", "the KEV gate cannot fire", held.get("CISA KEV")))
     checks.append(_aged("EPSS feed", data / "epss.csv", AGE_LIMITS["epss"],
                         "retrust setup --force",
-                        "exploitation probabilities are absent"))
+                        "exploitation probabilities are absent",
+                        held.get("FIRST EPSS")))
 
     # LEV needs the daily history, and its newest day is what decides whether
     # the estimates describe this month or a previous one.
     history = sorted((data / "epss-history").glob("epss_scores-*.csv"))
-    if not history:
+    if not history and "FIRST EPSS history" in held:
+        checks.append(Check("EPSS history", "ok",
+                            f"in the index: {held['FIRST EPSS history']['detail']}"))
+    elif not history:
         checks.append(Check("EPSS history", "missing",
                             "no daily snapshots -- `retrust lev` will abstain",
                             "retrust lev --update"))
@@ -149,7 +170,7 @@ def run(data_dir="data", db_path="data/retrust.db"):
     # The screening and certification lists, which gate and credit.
     checks.append(_aged("screening lists", data / "screening.json",
                         AGE_LIMITS["lists"], "retrust setup --force",
-                        "sanctions and covered-list gates cannot fire"))
+                        "only the built-in covered-list names are checked"))
     checks.append(_aged("certifications", data / "certifications.json",
                         AGE_LIMITS["lists"], "retrust setup --force",
                         "IEC 62443 / Common Criteria credit is absent"))

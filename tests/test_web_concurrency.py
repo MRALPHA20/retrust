@@ -57,7 +57,7 @@ def fetch(base, path, timeout=5):
 
 
 def query(**answers):
-    values = dict(vendor='Testco Electric', product='PLC 9000', network_exposure='it_ot',
+    values = dict(vendor='Testco Electric', product='PLC 9000', network_exposure='ot_only',
                   interface='exposed', prerequisites='satisfiable', consequence='control', remediation='affected')
     values.update(answers)
     return '/export.json?' + urllib.parse.urlencode(values)

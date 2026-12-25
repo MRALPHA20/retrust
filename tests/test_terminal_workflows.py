@@ -32,7 +32,7 @@ def test_duplicate_advisories_do_not_multiply_exploitation_counts():
     assert repeated.score == single.score
     assert repeated.evidence == single.evidence
     gates = score.check_gates([finding, duplicate])
-    assert all(gate['detail'].startswith('1 CVE(s)') for gate in gates)
+    assert all(gate['detail'].startswith('1 known flaw ') for gate in gates)
     assessment = score.assess('Testco', [finding, duplicate])
     assert assessment.findings_count == 1
     assert any('1 distinct CVEs across 2 advisory findings' in note
@@ -105,3 +105,17 @@ def test_web_comparison_samples_verdict_robustness(workspace):
     assert 'Verdict stability.' in markup
     assert 'scroll horizontally for more columns' in markup
     connection.close()
+
+
+def test_the_menu_asks_every_site_question_the_browser_does(workspace, capsys):
+    """It asked for three of the five networks and nothing else, so no verdict was reachable."""
+    replies = answers('score', 'Testco', 'TestPLC 9000', '', 'remote_vendor', 'exposed',
+                      'satisfiable', 'nonsense', 'affected', 'q')
+    context = cli._context()
+    shell.run(cli._shell_actions(cli._open('data/retrust.db'), context, SimpleNamespace(db='data/retrust.db')),
+              cli._shell_writers(context), reader=replies)
+    output = capsys.readouterr().out
+    for flag in ('--network-exposure remote_vendor', '--interface exposed',
+                 '--prerequisites satisfiable', '--remediation affected'):
+        assert flag in output
+    assert 'leaving consequence unknown' in output and '--consequence' not in output

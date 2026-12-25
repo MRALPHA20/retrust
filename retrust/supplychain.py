@@ -22,6 +22,7 @@ Two kinds of list:
 """
 
 import csv
+import hashlib
 import json
 import re
 import sqlite3
@@ -62,6 +63,12 @@ def screening_key(name):
 # Entities named in FCC Covered List / NDAA s.889 determinations. Kept short and
 # cited rather than guessed at: these are legal determinations, and inferring
 # affiliates without a source would be exactly the overreach this module avoids.
+#
+# Since December 2025 the FCC has also added whole kinds of equipment made
+# outside the US (drones, consumer routers, and in July 2026 power inverters and
+# some robots). Those entries name no company, so a check on the maker's name
+# cannot apply them and must not pretend to.
+COVERED_LIST_AS_OF = "December 2026"
 _FCC = "https://www.fcc.gov/supplychain/coveredlist"
 
 COVERED_LIST = [
@@ -77,10 +84,17 @@ COVERED_LIST = [
      "source": _FCC, "aliases": ["Dahua", "Zhejiang Dahua Technology"]},
     {"name": "China Mobile International USA", "basis": "FCC Covered List", "source": _FCC},
     {"name": "China Telecom Americas", "basis": "FCC Covered List", "source": _FCC},
-    {"name": "Pacific Network Corp", "basis": "FCC Covered List", "source": _FCC},
+    {"name": "Pacific Network Corp", "basis": "FCC Covered List", "source": _FCC,
+     "aliases": ["Pacific Networks"]},
+    {"name": "ComNet (USA) LLC", "basis": "FCC Covered List (named with Pacific Networks)",
+     "source": _FCC},
     {"name": "China Unicom Americas", "basis": "FCC Covered List", "source": _FCC},
     {"name": "Kaspersky Lab", "basis": "FCC Covered List (2024 addition)",
      "source": _FCC, "aliases": ["Kaspersky"]},
+    {"name": "Digitalsystem Technology Inc.", "basis": "FCC Covered List (July 2026 addition)",
+     "source": _FCC, "aliases": ["Digitalsystem Technology"]},
+    {"name": "RETN US LLC", "basis": "FCC Covered List (RETN services, December 2026 addition)",
+     "source": _FCC, "aliases": ["RETN"]},
 ]
 
 # Lists whose presence should stop a procurement outright. The Consolidated
@@ -238,12 +252,17 @@ CACHE_NAME = "screening-index.db"
 
 
 def _stamp(path):
-    """What makes a cache stale: the source file's size and modification time."""
+    """What makes a cache stale: the source file, or the names built in here.
+
+    Without the second part an update that adds a covered name would keep
+    answering from the cache an older version wrote.
+    """
+    built_in = hashlib.sha256(json.dumps(COVERED_LIST).encode()).hexdigest()[:12]
     try:
         info = path.stat()
     except OSError:
-        return "absent"
-    return f"{info.st_size}:{info.st_mtime_ns}"
+        return f"absent:{built_in}"
+    return f"{info.st_size}:{info.st_mtime_ns}:{built_in}"
 
 
 def _write_cache(path, index, stamp):

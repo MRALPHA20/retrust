@@ -240,7 +240,7 @@ def interpretation(result):
         lines.append(f"{provisional}/{result.cohort} assessments need verification. "
                      "Historical advisories do not establish site reachability or OT consequences. "
                      "Correlations use conservative score endpoints, not completed procurement assessments; "
-                     "they do not validate RT4 deployment decisions.")
+                     "they do not validate current deployment decisions.")
     if result.rho_future > 0.1:
         lines.append(
             f"A higher score went with MORE later CVEs (rho = {result.rho_future:+.3f}), "
@@ -261,8 +261,8 @@ def interpretation(result):
             f"(rho = {result.rho_future:+.3f}).")
 
     lines.append(
-        f"The score is not merely re-reading past volume: its correlation with "
-        f"CVEs already known at the cutoff is {result.rho_past:+.3f}, while past "
+        f"Against past volume: the score's correlation with CVEs already "
+        f"known at the cutoff is {result.rho_past:+.3f}, while past "
         f"volume predicts future volume at {result.rho_persistence:+.3f}.")
 
     if result.kev_is_measurable:

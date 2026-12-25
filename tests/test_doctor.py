@@ -57,3 +57,23 @@ def test_the_report_lists_each_fix_once(tmp_path):
     text = doctor.format_report(doctor.run(data_dir=data, db_path=db))
     assert text.count("retrust lev --update") == 1
     assert "To clear the flagged ones" in text
+
+
+def test_a_restored_snapshot_reports_the_data_inside_its_index(tmp_path):
+    """No raw downloads beside it, but its scores do use KEV and EPSS."""
+    import datetime
+    db = str(tmp_path / "retrust.db")
+    connection = index.connect(db)
+    connection.execute("INSERT INTO advisory (id, title, released, source)"
+                       " VALUES ('A-1', 't', '2026-01-01', 's')")
+    today = datetime.date.today()
+    old = today - datetime.timedelta(days=60)
+    for source, day in (("CISA OT advisories (CSAF 2.0)", today), ("CISA KEV", today),
+                        ("FIRST EPSS", old), ("FIRST EPSS history", today)):
+        connection.execute("INSERT INTO provenance (source, detail, captured)"
+                           " VALUES (?, 'd', ?)", (source, day.isoformat()))
+    connection.commit()
+    states = {c.name: c.state for c in doctor.run(data_dir=str(tmp_path), db_path=db)}
+    assert states["KEV feed"] == states["corpus"] == states["EPSS history"] == "ok"
+    assert states["EPSS feed"] == "stale"
+    assert states["screening lists"] == "missing"

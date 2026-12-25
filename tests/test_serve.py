@@ -7,6 +7,7 @@ table. The rendering is report.py's and is tested there.
 """
 
 import json
+import re
 import threading
 import urllib.error
 import urllib.parse
@@ -231,19 +232,19 @@ def test_robots_discourages_crawling_assessment_queries(handler):
 def test_hosted_workspace_explains_processing_location(handler, monkeypatch):
     monkeypatch.setenv("RETRUST_HOSTED", "1")
     _, _, body = _get(handler, "/about")
-    assert "Hosted assessment" in body
+    assert "Hosted copy" in body
     assert "Queries are processed on this server" in body
     assert "requests pass through the hosting provider" in body
-    assert "Offline assessment" not in body
+    assert "Local copy" not in body
     assert "Private decisions" not in body
 
 
-def test_local_workspace_keeps_offline_label(handler, monkeypatch):
+def test_local_workspace_says_it_is_local(handler, monkeypatch):
     monkeypatch.delenv("RETRUST_HOSTED", raising=False)
     _, _, body = _get(handler, "/")
-    assert "Offline assessment" in body
-    assert "Local workspace" in body
-    assert "Hosted assessment" not in body
+    assert "Local copy. It runs on this computer." in body
+    assert "Hosted copy" not in body
+
 
 @pytest.mark.parametrize("path", [
     "/", "/?q=test", "/score?vendor=Testco&product=TestPLC",
@@ -254,7 +255,8 @@ def test_local_workspace_keeps_offline_label(handler, monkeypatch):
     "/annex", "/annex?vendor=Testco&product=TestPLC",
     "/ssvc", "/ssvc?vendor=Testco&product=TestPLC&exposure=open"
     "&automatable=yes&impact=high",
-    "/lev", "/lev?vendor=Testco&product=TestPLC"])
+    "/lev", "/lev?vendor=Testco&product=TestPLC",
+    "/plan", "/plan?example=1"])
 def test_every_route_answers(handler, path):
     status, _, body = _get(handler, path)
     assert status == 200
@@ -297,10 +299,12 @@ def test_the_timeline_page_keeps_its_caveat(handler):
     assert "not safety" in body
 
 
-def test_the_annex_page_is_pasteable_text(handler):
+def test_the_supplier_page_shows_a_message_to_copy(handler):
     _, _, body = _get(handler, "/annex?vendor=Testco&product=TestPLC")
-    assert "RFQ SECURITY ANNEX" in body
-    assert "<pre" in body                    # the annex is a document, not a widget
+    message = body.split('<textarea id="message"')[1].split("</textarea>")[0]
+    assert "Subject: Security questions about Testco TestPLC" in message
+    assert "readonly" in message and "Thank you." in message
+    assert "/annex.txt?" in body
 
 
 @pytest.mark.parametrize('path', ['/annex', '/lev', '/ssvc', '/alternatives'])
@@ -308,7 +312,7 @@ def test_incomplete_evidence_lookup_explains_required_identity(handler, path):
     _, _, page = _get(handler, path + '?vendor=Testco')
     assert 'role="alert"' in page
     assert 'Enter both the manufacturer and product/model' in page
-    assert 'find the product in Explore' in page
+    assert 'search for the product' in page
 
 
 def test_timeline_names_the_combined_query_not_the_first_matched_variant(handler):
@@ -353,25 +357,27 @@ def test_methodology_describes_current_network_and_scoring_rules(handler):
 
     It said "Network access contributes to exposure safety" while, five lines
     below, the formula block correctly called topology context -- the page
-    contradicted itself, and the claim was false: isolated, IT-OT and direct
-    Internet all produce an identical range.
+    contradicted itself. Since RT9 a route in from outside does count, and
+    only against the product; the page must say both halves.
     """
     _, _, body = _get(handler, '/about')
     assert 'exposure safety (60%)' in body
     assert 'available fixes (20%)' in body
-    assert 'recorded as context and never moves the score' in body
+    assert 'lowers the score, rules out PREFER' in body
+    assert 'earns no credit' in body
     assert 'CVSS attack vector' in body
     assert 'Network access contributes' not in body
     assert 'Five evidence pillars' not in body
 
 
 def test_the_annex_text_endpoint_is_plain_text(handler):
-    """What gets pasted into an RFQ must arrive without markup around it."""
+    """The file must arrive without markup, and never open as a bare page."""
     status, headers, body = _get(handler, "/annex.txt?vendor=Testco&product=TestPLC")
     assert status == 200
     assert headers["Content-Type"].startswith("text/plain")
-    assert "RFQ SECURITY ANNEX" in body
-    assert "<" not in body.split("ANNEX")[1][:200]   # no markup leaks into the text
+    assert headers["Content-Disposition"] == 'attachment; filename="retrust-testco-testplc-questions.txt"'
+    assert "Security questions about Testco TestPLC" in body
+    assert "<" not in body                           # no markup leaks into the text
 
 
 def test_the_alternatives_page_keeps_the_caveat(handler):
@@ -421,23 +427,28 @@ def test_a_hostile_vendor_comes_back_escaped(handler):
 
 
 @pytest.mark.parametrize("path", ["/", "/?q=test", "/about", "/compare?c=A%7CB"])
-def test_no_page_ever_emits_a_script(handler, path):
+def test_no_page_emits_a_script_but_the_suggestions(handler, path):
     _, _, body = _get(handler, path)
-    assert "<script" not in body.lower()
+    assert "<script" not in body.replace(f"<script>{serve.webui.SCRIPT}</script>", "", 1).lower()
 
 
 # --- caps ------------------------------------------------------------------
 
+def _without_switch(page):
+    """The page apart from its colors and the switch, which holds its own address."""
+    return re.sub(r'data-theme="\w+"|<a class="theme".*?</a>', '', page)
+
+
 def test_a_long_query_is_truncated_not_run(handler):
     """A hand-written URL must not turn into a scan of the whole corpus."""
     _, _, body = _get(handler, "/?q=" + "a" * 5000)
-    assert "a" * (serve.MAX_QUERY + 1) not in body
+    assert "a" * (serve.MAX_QUERY + 1) not in _without_switch(body)
 
 
 def test_more_candidates_than_the_cap_are_dropped(handler):
     query = "&".join(f"c=V{i}%7CP{i}" for i in range(serve.MAX_CANDIDATES + 20))
     _, _, body = _get(handler, f"/compare?{query}")
-    assert f"V{serve.MAX_CANDIDATES + 10}" not in body
+    assert f"V{serve.MAX_CANDIDATES + 10}" not in _without_switch(body)
 
 
 # --- headers ---------------------------------------------------------------
@@ -532,7 +543,7 @@ def test_demo_and_download_routes_answer(handler, path):
     status, headers, body = _get(handler, path)
     assert status == 200
     if path.startswith('/export'):
-        assert 'attachment; filename="retrust-assessment.' in headers['Content-Disposition']
+        assert 'attachment; filename="retrust-testco-testplc.' in headers['Content-Disposition']
         if '.json' in path:
             assert headers['Content-Type'].startswith('application/json')
             assert json.loads(body)['results'][0]['query']['vendor'] == 'Testco'
@@ -540,7 +551,7 @@ def test_demo_and_download_routes_answer(handler, path):
             assert 'ReTrust procurement assessment' in body
             assert 'How this was produced' in body
     else:
-        assert 'four-step walkthrough' in body
+        assert 'Guided demo</h1>' in body
 
 
 def test_structured_comparison_fields_reach_the_scorer(db):
@@ -659,7 +670,9 @@ def test_comparison_csv_neutralizes_formula_inputs(comparison_handler):
     import io
     handler, _ = comparison_handler
     _, headers, body = _get(handler, '/compare.csv?product_0=%3Dformula&order_number_0=%40part')
-    row = next(csv.DictReader(io.StringIO(body)))
+    # The mark tells Excel the file is UTF-8, so names keep their symbols.
+    assert body.startswith('\ufeff')
+    row = next(csv.DictReader(io.StringIO(body.lstrip('\ufeff'))))
     assert row['product'] == "'=formula"
     assert row['query_product'] == "'=formula"
     assert row['query_order_number'] == "'@part"
@@ -711,17 +724,17 @@ def test_comparison_report_escapes_original_inputs(comparison_handler):
     assert 'Assessment inputs' in body
 
 
-def test_the_notice_names_the_control_the_page_actually_carries():
-    """A notice that quotes a label the page does not have sends the reader
-    hunting for a control that is not there. The live site said "Edit product
-    details" while the control read "Edit product, firmware, or network
-    exposure"; both now come from one constant."""
-    from retrust import serve
-    source = (serve.__file__)
-    text = open(source, encoding="utf-8").read()
-    # The old, drifted wording must not come back as a literal.
-    assert "Edit product details" not in text
-    assert serve.EDIT_PANEL in text
+def test_the_result_page_asks_for_the_firmware_where_it_can_be_given():
+    """The page used to print a notice naming a control somewhere else on it, and
+    the two drifted apart. The question and what an empty answer means now sit
+    together in the one form."""
+    state = dict(vendor="V", product="P", order_number="", version="", network_exposure=None,
+                 **serve.UNDECLARED)
+    form = serve._site_form(state)
+    assert f"<h2>{serve.SITE_PANEL}</h2>" in form
+    # What still applies when the firmware is missing is said at the firmware field.
+    assert "every known flaw counts" in form
+    assert "every known flaw counts" not in serve._site_form(dict(state, version="2.0"))
 
 
 def test_inline_links_meet_the_touch_target_floor_on_small_screens():
@@ -770,7 +783,7 @@ def test_a_product_name_in_the_order_number_box_offers_a_way_out(handler):
 def test_an_absent_order_number_explains_exact_matching(handler):
     _, _, body = _get(handler, '/score?order_number=6ES7999-9ZZ99-9ZZ9')
     flat = " ".join(body.split())
-    assert 'No advisory in this corpus names that order number' in flat
+    assert 'No security notice names that order number' in flat
     assert 'product name rather than' not in flat, 'a short code is not a name'
 
 
@@ -921,10 +934,10 @@ def test_the_edit_form_carries_the_answers_it_was_assessed_with(scoring_handler)
 
 
 def test_an_unscored_answer_says_why_the_result_did_not_move(scoring_handler):
-    page = _update(scoring_handler, START, dict(START, network_exposure='internet_ot'))
+    page = _update(scoring_handler, START, dict(START, network_exposure='ot_only'))
     assert 'Since your last update' in page and 'The result is unchanged' in page
-    assert 'Network exposure</b>: Unknown &rarr; Direct Internet exposure' in page
-    assert 'Deployment context' in page and 'Attack reachability (A) is the answer' in page
+    assert 'Network exposure</b>: Unknown &rarr; OT network only' in page
+    assert 'Deployment context' in page and 'Only a route in from outside moves the score' in page
 
 
 def test_a_worst_case_answer_explains_the_range_and_what_still_holds_it_open(scoring_handler):
@@ -977,11 +990,16 @@ def _kev_handler(db, tmp_path):
 
 
 def test_a_blocker_is_named_where_the_edit_is_reported(db, tmp_path):
-    """AVOID beside a high number reads as a contradiction unless the gate is named."""
+    """AVOID beside a high number read as a contradiction, so the reason takes its place."""
     was = dict(START, network_exposure='ot_only', interface='blocked',
                prerequisites='unsatisfiable', remediation='affected')
     page = _update(_kev_handler(db, tmp_path), was, dict(was, consequence='negligible'))
-    assert 'AVOID here comes from a purchase blocker, not from the score' in page
+    assert '<b>Blocked:</b> Attackers already use one of its known flaws.' in page
+    assert '<span class="s">Blocked</span>' in page and 'Still blocked.' in page
+    # The number stays available, but only in the working and named for what it is.
+    top, _, working = page.partition('<summary>What the score would be without the block</summary>')
+    assert '/100' not in top.partition('<main')[2]
+    assert 'Without it, the score would be' in working
     assert 'CVE-2026-0001' in page
     # check_gates honours the firmware answers, so "no answer can" would be false.
     assert 'Only a firmware answer can lift it' in page
@@ -1061,8 +1079,8 @@ def test_a_cleared_firmware_is_asked_about_its_firmware_not_its_history(db, tmp_
     assessment, _, findings = cli._assess(db, 'Testco', 'TestPLC 9000', '9.0', None,
                                           context=context)
     asked = ' '.join(q.text + ' ' + q.why for q in questions.build(assessment, findings))
-    assert 'Confirm in writing the exact firmware' in asked
-    assert 'No advisory in this index names' not in asked
+    assert 'Which exact firmware will the delivered unit have' in asked
+    assert "No notice in ReTrust's records names" not in asked
 
 
 def test_an_unidentified_product_reads_as_unmeasured_not_saturated(scoring_handler, db, tmp_path):
@@ -1126,3 +1144,209 @@ def test_the_comparison_says_why_a_candidate_ranks_where_it_does(db, tmp_path):
         pillars = [_Pillar("Exposure", 75.1), _Pillar("Patch availability", 52.0)]
 
     assert report._weakest_pillar(_Assessment()) == "Patch availability 52/100"
+
+
+def test_the_plan_page_takes_a_list_and_explains_a_bad_one(scoring_handler):
+    _, _, empty = _get(scoring_handler, "/plan")
+    assert '<textarea id="list"' in empty and "Try the example plant" in empty
+    assert 'role="alert"' not in empty
+    for text, message in (("", "Enter at least one"), ("two,Testco,TestPLC", "whole number"),
+                          ("\n".join(["1,Testco,TestPLC"] * 41), "up to 40 lines"),
+                          ("x" * 8001, "up to 8,000 characters")):
+        status, _, body = _get(scoring_handler, "/plan?" + urllib.parse.urlencode({"list": text}))
+        assert status == 200 and 'role="alert"' in body and message in body
+    query = urllib.parse.urlencode({"list": '3,Testco,TestPLC,,,<script>alert(1)</script>'})
+    _, _, body = _get(scoring_handler, "/plan?" + query)
+    assert "Firmware to order</h2>" in body and "<script" not in body
+    assert 'aria-current="page">Plan<span> a purchase' in body
+
+
+def test_plan_downloads_and_their_errors(scoring_handler):
+    query = urllib.parse.urlencode({"list": "3,Testco,TestPLC"})
+    _, headers, body = _get(scoring_handler, "/plan.json?" + query)
+    assert "retrust-plan.json" in headers["Content-Disposition"] and json.loads(body)["units"] == 3
+    _, headers, body = _get(scoring_handler, "/plan.html?" + query)
+    assert "retrust-plan.html" in headers["Content-Disposition"] and "ReTrust purchase plan" in body
+    with pytest.raises(urllib.error.HTTPError) as error:
+        _get(scoring_handler, "/plan.json")
+    assert error.value.code == 400
+
+
+# --- the menu and the product pages ------------------------------------------
+
+def test_the_menu_is_short_and_never_scrolls_by_itself(handler):
+    """A menu taller than the window scrolls on its own, and each page load puts
+    it back at the top, so the link just pressed jumped out of sight. It has to
+    fit any window, and nothing may give it a scrollbar again."""
+    import re
+    from retrust import webui
+    assert len(webui.NAVIGATION) <= 5
+    for rule in re.findall(r"\.side\{[^}]*\}", webui.CSS):
+        assert "overflow" not in rule
+    _, _, body = _get(handler, "/")
+    menu = re.search(r'<nav aria-label="Main">(.*?)</nav>', body).group(1)
+    assert re.findall(r'href="([^"]+)"', menu) == [route for route, _, _ in webui.NAVIGATION]
+
+
+def test_every_page_marks_one_place_in_the_menu(handler):
+    for path, active in (("/", "/"), ("/score?vendor=Testco&product=TestPLC", "/"),
+                         ("/annex?vendor=Testco&product=TestPLC", "/"), ("/compare", "/compare"),
+                         ("/plan", "/plan"), ("/about", "/about"), ("/demo", "/about"),
+                         ("/ssvc", "/about"), ("/lev", "/about"), ("/vendor", "/about")):
+        _, _, body = _get(handler, path)
+        menu = body.split('<nav aria-label="Main">')[1].split("</nav>")[0]
+        assert menu.count('aria-current="page"') == 1, path
+        assert f'href="{active}" aria-current="page"' in menu, path
+
+
+def test_product_tabs_keep_the_firmware_and_site_answers(scoring_handler):
+    """Moving from the result to the alternatives and back must not reset it."""
+    import html
+    import re
+    answers = {"vendor": "Testco Electric", "product": "TestPLC 9000", "version": "1.0",
+               "network_exposure": "it_ot", "consequence": "minor"}
+    for start in ("/score", "/alternatives", "/annex", "/timeline"):
+        _, _, body = _get(scoring_handler, start + "?" + urllib.parse.urlencode(answers))
+        assert "<!--product-tabs-->" not in body
+        tabs = body.split('<nav class="tabs"')[1].split("</nav>")[0]
+        links = [html.unescape(link) for link in re.findall(r'href="([^"]+)"', tabs)]
+        assert [link.split("?")[0] for link in links] == ["/score", "/alternatives", "/annex", "/timeline"]
+        for link in links:
+            assert dict(urllib.parse.parse_qsl(link.split("?")[1])) == answers
+        assert f'href="{start}?' in tabs.split(' aria-current="page"')[0].rsplit("<a ", 1)[1]
+
+
+def test_alternatives_use_the_answers_given_on_the_result(handler, monkeypatch):
+    """The tab used to score the product as if nothing had been answered, so it
+    showed a different number from the result page one click away."""
+    from types import SimpleNamespace
+    from retrust import alternatives, serve
+    calls = []
+
+    def assess(vendor, product, version=None, order_number=None, **owner):
+        calls.append((product, version, owner))
+        return (SimpleNamespace(product=product, verdict="CONDITIONAL", score=61.0, score_min=61.0,
+                                score_max=61.0, provisional=False, gates=[], findings_count=1, resolved=True),
+                SimpleNamespace(resolved=True, matches=[], reason=""), [])
+
+    monkeypatch.setattr(alternatives, "family", lambda *a, **k: [("Sibling", 1)])
+    page = serve._alternatives_page(None, assess, "Testco", "TestPLC", "1.0", network_exposure="internet_ot",
+                                    owner={"consequence": "safety", "interface": "exposed",
+                                           "remediation": "remediated"})
+    assert calls[0] == ("TestPLC", "1.0", {"network_exposure": "internet_ot", "consequence": "safety",
+                                           "interface": "exposed", "remediation": "remediated"})
+    # What was checked on one product says nothing about another.
+    assert calls[1] == ("Sibling", None, {"network_exposure": "internet_ot", "consequence": "safety"})
+    assert "network exposure and operational impact are used for every product" in page
+    assert "product=Sibling&amp;network_exposure=internet_ot&amp;consequence=safety" in page
+
+
+def test_product_tabs_escape_what_was_typed(scoring_handler):
+    _, _, body = _get(scoring_handler, "/timeline?" + urllib.parse.urlencode(
+        {"vendor": "Testco", "product": "TestPLC", "version": '"><script>alert(1)</script>'}))
+    assert "<script" not in body
+
+
+def test_an_unknown_product_leads_with_the_way_to_find_it(scoring_handler):
+    _, _, body = _get(scoring_handler, "/score?vendor=Testco&product=Nothing+Like+It")
+    assert "<h1>Product not found</h1>" in body and "Correct the details" in body
+    assert 'class="tabs"' not in body
+
+
+@pytest.mark.parametrize('product, expected', [
+    ('Siemens SIMATIC S7-1200', 'retrust-siemens-simatic-s7-1200'),
+    ('Siemens Spectrum Power™ 5', 'retrust-siemens-spectrum-power-5'),
+    ('Rockwell CompactLogix® 5480', 'retrust-rockwell-compactlogix-5480'),
+    ('A"; b\r\nX: y/../<z>', 'retrust-a-b-x-y-..-z'),
+    ('Müller & Söhne “Größe”', 'retrust-muller-sohne-groe'),
+    ('控制器', 'retrust-assessment'), ('', 'retrust-assessment'), (None, 'retrust-assessment'),
+    ('x' * 300, 'retrust-' + 'x' * 80),
+])
+def test_download_names_say_which_product_and_stay_plain(product, expected):
+    assert serve._file_name(product) == expected
+
+
+def test_the_footer_dates_the_data_and_not_the_visit():
+    from retrust import webui
+    rows = [{'source': 'CISA OT advisories (CSAF 2.0)', 'captured': '2026-12-24',
+             'detail': '4,066 advisories, 30,435 products, newest published 2026-12-17'},
+            {'source': 'CISA KEV', 'captured': '2026-12-20', 'detail': '1,867 entries'}]
+    assert webui.data_date(rows) == ('Data fetched 2026-12-20, newest security notice 2026-12-17. ')
+    assert webui.data_date([]) == ''
+
+
+def _raw(handler, path, cookie=None):
+    import http.client
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)
+        connection.request('GET', path, headers={'Cookie': cookie} if cookie else {})
+        response = connection.getresponse()
+        return response.status, response.headers, response.read().decode()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_the_site_is_white_until_the_reader_picks_dark(handler):
+    path = '/score?vendor=Testco&product=TestPLC'
+    _, _, page = _raw(handler, path)
+    assert '<html lang="en" data-theme="light">' in page
+    assert '/theme?to=dark&amp;back=%2Fscore%3Fvendor%3DTestco%26product%3DTestPLC' in page
+    status, headers, _ = _raw(handler, '/theme?to=dark&back=%2Fscore%3Fvendor%3DTestco%26product%3DTestPLC')
+    assert status == 303 and headers['Location'] == path
+    cookie = headers['Set-Cookie'].split(';')[0]
+    _, shown, dark = _raw(handler, path, 'other=1; ' + cookie)
+    assert '<html lang="en" data-theme="dark">' in dark
+    # The first page after the switch fades to its colors, and only that one.
+    assert cookie == 'retrust_theme=dark-now' and '@keyframes colors{from{--field:#fff;' in dark
+    assert '@media(prefers-reduced-motion:no-preference){:root{animation:colors' in dark
+    kept = shown['Set-Cookie'].split(';')[0]
+    assert kept == 'retrust_theme=dark'
+    _, again, dark = _raw(handler, path, kept)
+    assert '<html lang="en" data-theme="dark">' in dark and '@keyframes' not in dark
+    assert again['Set-Cookie'] is None
+    assert '@keyframes colors{from{--field:#14181b;' in _raw(handler, path, 'retrust_theme=light-now')[2]
+    # The choice changes the colors and nothing else.
+    assert _without_switch(page) == _without_switch(dark)
+    for chosen, sent in (('light', None), ('dark', cookie)):
+        assert f'<html lang="en" data-theme="{chosen}">' in _raw(handler, path.replace('/score', '/export.html'), sent)[2]
+    assert 'data-theme="light"' in _raw(handler, '/nowhere')[2]
+
+
+@pytest.mark.parametrize('back', ['//evil.example', 'https://evil.example', '/%5Cevil.example', '%2F%0D%0ASet-Cookie:x=1',
+                                  '%2F%2Fevil.example', '%2Ftheme%3Fto%3Ddark', '', '%2Fa%20b'])
+def test_the_color_switch_only_returns_to_this_site(handler, back):
+    status, headers, _ = _raw(handler, '/theme?to=nonsense&back=' + back)
+    assert (status, headers['Location']) == (303, '/')
+    assert headers['Set-Cookie'].startswith('retrust_theme=light-now;')
+
+
+def test_a_product_box_suggests_names_as_they_are_typed(handler):
+    status, headers, body = _get(handler, '/suggest?q=tes')
+    assert status == 200 and headers['Content-Type'] == 'application/json; charset=utf-8'
+    rows = json.loads(body)
+    assert rows[0]['title'] == 'Testco Electric' and rows[0]['href'] == '/vendor?name=Testco+Electric'
+    assert rows[1]['href'] == '/score?vendor=Testco+Electric&product=TestPLC+9000+%28TC-9000-A1%29'
+    # Half a manufacturer and half a model are enough.
+    assert json.loads(_get(handler, '/suggest?q=testc%20testp')[2])[0]['product'] == 'TestPLC 9000 (TC-9000-A1)'
+    assert all(not row['product'] for row in json.loads(_get(handler, '/suggest?q=tes&kind=vendor')[2]))
+    for kind in ('product&vendor=Testco', 'name'):
+        assert [row['product'] for row in json.loads(_get(handler, '/suggest?q=testp&kind=' + kind)[2])] == ['TestPLC 9000 (TC-9000-A1)']
+    for nothing in ('', 't', '--', '%25%25', 'zzzz'):
+        assert json.loads(_get(handler, '/suggest?q=' + nothing)[2]) == []
+
+
+def test_only_the_suggestion_script_may_run(handler):
+    status, headers, page = _get(handler, '/')
+    allowed = f"script-src '{serve.webui.SCRIPT_HASH}'; connect-src 'self'"
+    assert page.count('<script') == 1 and f'<script>{serve.webui.SCRIPT}</script>' in page
+    assert allowed in headers['Content-Security-Policy'] and "default-src 'none'" in headers['Content-Security-Policy']
+    assert 'autocomplete="off"' in page and 'innerHTML' not in page
+    # A page with no product box has no script and may run none.
+    _, headers, page = _get(handler, '/about')
+    assert '<script' not in page and 'script-src' not in headers['Content-Security-Policy']
+    # What is typed into the address never becomes a second one.
+    page = _get(handler, '/?q=%3Cscript%3Ealert(1)%3C/script%3E')[2]
+    assert page.count('<script') == 1 and 'alert(1)' in page
