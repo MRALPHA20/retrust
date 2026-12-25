@@ -694,7 +694,7 @@ are stored, which is what makes five years of history a 40 MB table.
 **Without that history the command abstains.** Today's scores cannot produce a
 LEV, and printing one from them would be arithmetic on data that is not there.
 
-**LEV is included in RT4 threat priority.** T takes the maximum of KEV, LEV
+**LEV is part of the threat value T.** T takes the maximum of KEV, LEV
 and current EPSS. Missing sources remain unavailable and keep the assessment
 provisional where they can change the result. Their time horizons differ, so
 this maximum is a priority index rather than a compromise probability.

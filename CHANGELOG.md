@@ -5,7 +5,7 @@ Notable changes to the ReTrust software are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Scoring-model versions (RT6, RT9 and so on) are versioned separately and
-described in the [scoring methodology](docs/explainers/scoring.html). A score
+described in [How the score works](docs/scoring.md). A score
 carries its model version, so results stay comparable across software releases.
 This file records the software.
 
@@ -13,6 +13,9 @@ This file records the software.
 
 ### Added
 
+- Guides that read on GitHub: [purchase planning](docs/purchase-planning.md) with
+  a full example, and [how the score works](docs/scoring.md). The front page is
+  shorter and has pictures of the current website.
 - `retrust plan` and the **Plan a purchase** page: the firmware to order for each
   product on a purchase list, the published flaws those products share, and draft
   wording for the order. Mistyped product names now get suggestions. Lists accept `quantity` and `zone` columns.

@@ -1,8 +1,8 @@
 # Deploy ReTrust on Render
 
 The repository includes a `render.yaml` Blueprint for a free Python web service
-in Singapore. The repository can stay private. Render needs permission to read
-it; the deployed application is reachable at its assigned HTTPS URL.
+in Singapore. Render needs permission to read
+the repository; the deployed application is reachable at its assigned HTTPS URL.
 
 ## Create the service
 
@@ -29,57 +29,26 @@ and loads historical EPSS for the exploitation-estimate page. Initial builds
 can take several minutes. Set `RETRUST_BUILD_LEV_HISTORY=0` to skip the history;
 that page will then explain that its required data is missing.
 
-Data is part of the deployment artifact. Runtime requests read it and generate
-downloads in memory, so a restart requires no persistent disk. **Which branch Render tracks is the thing to get right.** This service was
-originally created against another branch, not `main`, and a Blueprint deploys
-the branch it was created from. Pushing to `main` therefore changed nothing
-live, and pressing **Manual Deploy** twice simply rebuilt the same old commit
-with fresh data -- the index hash moved while the code did not. That is fixed:
-on 2026-10-30 a push of `main` alone rebuilt the service and the live
-`X-ReTrust-Build` header moved to `main`'s fingerprint, so one push is enough.
+The data is part of the deployment. Requests only read it, and downloads are
+made in memory, so a restart needs no persistent disk.
+
+`render.yaml` tracks `main`, so every push to `main` rebuilds the service. The
+build fetches all the public data again and can take a while on the free plan.
+Hosted figures can therefore differ from the ones in these guides. The dates are
+at the foot of every page.
 
 ```bash
-make deploy      # runs the tests, then pushes main
-make live        # prints the live build string against the local one
+make deploy      # run the tests, then push main
+make live        # compare the live build with the local one
 ```
 
-`make live` reads the `X-ReTrust-Build` header off `/healthz` and prints
-`serve.BUILD` beside it; equal means the deployed code is exactly what you have.
-It compares the source of the deployed code rather than the data *or* the
-scoring version, which is the check that actually catches this — `Makefile:86-88`
-records why: both the index counts and the scoring-version string stayed
-identical across builds three commits apart, so neither could detect a stale
-deploy. `render.yaml` declares `branch: main`, so the intent is config-as-code rather
-than a dashboard setting somebody has to remember. A Blueprint property change
-is only picked up when Render re-reads the file, and the dashboard value wins
-over the YAML if the two ever disagree, so the setting is worth a glance under
-**Settings > Build & Deploy > Branch**. It reads `main`: on 2026-10-30 a push
-of `main` alone rebuilt the service and the live build header moved to that
-commit's fingerprint. `make deploy` is therefore a single push, and the old
-deploy branch has been retired. To check what is actually live rather than what
-you pushed, compare a string you changed, not the data counts:
-
-```bash
-curl -s https://<your-app>.onrender.com/score?vendor=ABB\&product=AC%20800M | grep -c "a phrase you just changed"
-```
-
-Each new build
-refreshes the main sources. Automatic deployment is enabled
-(`autoDeployTrigger: commit`), so every push to the tracked branch rebuilds and
-redeploys; **Manual Deploy > Deploy latest commit** still forces one on demand.
-
-Because the build runs `setup --force` and `lev --update`, it refetches the
-whole advisory corpus and 68 EPSS snapshots — tens of minutes on the free plan,
-and a slow deploy is expected rather than a hang. It also means the live index
-is rebuilt from current sources on every deploy, so hosted figures can differ
-from the ones in these docs. Inspect source dates on **How it works**
-after deploying. Before a presentation, prefer a local snapshot: same numbers,
-no cold start.
+If a push changes nothing live, look at **Settings > Build & Deploy > Branch** in
+Render. The setting there wins over the file. For a presentation, a local copy
+is safer: same numbers and no waiting for the service to wake.
 
 New deployments return the deployed Git commit in the `X-ReTrust-Revision`
 HTTP response header (from Render's `RENDER_GIT_COMMIT`). Compare that header
-on `/healthz` with `git rev-parse HEAD` to verify the exact code revision;
-the scoring-version string alone cannot distinguish interface fixes within RT4.
+on `/healthz` with `git rev-parse HEAD` to verify the exact code revision.
 
 The app has no accounts or saved procurement projects. Hosted assessments are
 processed on Render, and requests pass through Render's infrastructure. Run
@@ -127,40 +96,6 @@ References: [Render web services](https://render.com/docs/web-services),
 [Blueprint configuration](https://render.com/docs/blueprint-spec),
 [free instance limits](https://render.com/docs/free).
 
-## Preparation verified on 2026-09-29
-
-- Full regression suite: 801 tests passed.
-- Clean build in an isolated Python 3.13 environment completed from downloaded sources.
-- Loaded 3,937 advisories, 67 EPSS history snapshots and 12,003 exploitation estimates.
-- Fifteen live HTTP checks passed, covering the main workflows, health endpoint and all comparison export formats.
-- Hosted UI labels were checked in the browser.
-
-## Live deployment verified on 2026-09-29
-
-- Public app: **https://retrust-q2tr.onrender.com/**
-- Service: `srv-dattpanavr4c73eu5kp0`, free Python instance in Singapore.
-- Blueprint: `exs-dattp3g93c1s73c021ug`.
-- Source branch at that time: the original deploy branch, fast-forwarded to `main` on 2026-10-17. The service has tracked `main` directly since, confirmed 2026-10-30.
-- Initial deployment completed successfully in 4 minutes 18 seconds.
-- All 67 EPSS history snapshots loaded, with 12,003 exploitation estimates.
-- Twenty-two public HTTPS checks passed: main workflows, HTML/JSON/CSV downloads, health GET/HEAD, missing routes and invalid comparison inputs.
-- Browser checks confirmed order-number search and opening the corresponding assessment. The hosted labels and homepage were visually inspected.
-
-Both sections above are records of what was true on their date, not current
-figures. The feed counts in particular keep moving — 67 snapshots and 12,003
-estimates then, 68 and 12,045 locally on 20 October 2026 — so read them as the
-evidence that the deploy worked, and take live numbers from `retrust doctor`
-or **How it works** instead.
-
-The deployment uses the private GitHub repository; publishing the app did not
-change the repository visibility. Detailed live-check results and the homepage
-screenshot are saved locally in `reports/render-live-checks.json` and
-`reports/render-live-home.png`.
-
-[Manage the service](https://dashboard.render.com/web/srv-dattpanavr4c73eu5kp0)
-or [view its deployment](https://dashboard.render.com/web/srv-dattpanavr4c73eu5kp0/deploys/dep-dattpbfavr4c73eu5nu0).
-
-
 ## Formula verification on every deployment
 
 After loading current advisory and exploitation data, the build runs
@@ -176,13 +111,11 @@ counted explicitly; passing the check does not establish predictive accuracy.
 Assessment and comparison requests always recalculate their results from the
 submitted inputs. The public-page cache covers only alternatives and history.
 
-
 Firmware-specific alternatives pages recalculate their subject assessment but
 share the same public candidate-list computation when the canonical family,
 exclusions, scoring configuration and source snapshot agree. Candidate lists
 contain no operator assertions or selected firmware. They use the same bounded
 cache; each page receives separate decoded records.
-
 
 Repeated firmware-range comparisons reuse at most 2,048 deterministic tri-state
 results, keyed by both the exact advisory range and supplied firmware. True,

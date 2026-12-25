@@ -1,47 +1,44 @@
 # ReTrust documentation
 
-Start with the [project quick start](../README.md#quick-start). For contributing
-code, use [CONTRIBUTING.md](../CONTRIBUTING.md); to report a vulnerability, use
-[SECURITY.md](../SECURITY.md).
+New here? Start with the [quick start](../README.md#quick-start).
 
-## Use ReTrust
+## Use it
 
-- [User guide](user-guide.html) — browser and terminal workflows; open in a browser.
-- [Commands and workflows](commands.md) — installation, CLI reference and exports.
-- [Demo runbook](demo-runbook.md) — a presentation walkthrough.
-- [Example inputs](../examples/) — candidate lists and bill-of-materials files.
+- [Purchase planning](purchase-planning.md): the list, the firmware to order, shared flaws and order wording
+- [Commands](commands.md): installation, every command and exports
+- [Example inputs](../examples/): purchase lists and parts lists to try
+- [Demo runbook](demo-runbook.md): an eight-minute walkthrough
 
-## Understand an assessment
+## Understand a result
 
-- [Scoring methodology](explainers/scoring.html) — current formula, worked examples and decision rules.
-- [Technical manual](manual.md) — matching, evidence handling, architecture and security details.
-- [Overview explainer](explainers/overview.html) — what the tool does and why.
-- [Command explainer](explainers/commands.html) — commands grouped by task.
-- [Scoring PDF](ReTrust-Scoring-Explained.pdf) — printable scoring reference.
+- [How the score works](scoring.md): the formula, the verdicts and a worked example
+- [Technical manual](manual.md): matching, evidence handling, design and security
+- [Scoring PDF](ReTrust-Scoring-Explained.pdf): the scoring reference, to print
 
-The manual and scoring methodology describe current behavior. Printable PDFs
-are retained generated documents; check their model/date before quoting a
-worked result. Rebuild them with `make guide` after changing their sources.
+## Check the evidence
 
-## Evaluate the evidence
+- [Benchmark report](benchmark-report.md): methods, dates and limits
+- [Measurements](benchmarks/): the raw evaluation, backtest and speed data
+- [Tool comparison](tool-comparison.md): how it fits beside other security tools
+- [Overview PDF](ReTrust-Guide.pdf): a printable overview with the measurements
 
-- [Benchmark report](benchmark-report.md) — methods, dates and limitations.
-- [Retained measurements](benchmarks/) — raw evaluation, backtest and latency data.
-- [Tool comparison](tool-comparison.md) — scope alongside other security tools.
-- [PDF overview](ReTrust-Guide.pdf) — printable overview and retained measurements.
+Older measurements show what was true on their date. They do not show that a
+score predicts an attack.
 
-Historical benchmark results do not establish current predictive accuracy.
-The deployed `/formula-check.json` checks arithmetic consistency against its
-loaded data; it does not validate the model's ability to predict compromise.
+## Host it
 
-## Deploy and present
+- [Render deployment](render-deployment.md): build, hosting and checks after a release
 
-- [Render deployment](render-deployment.md) — build, runtime, concurrency and release verification.
-- [Presentation submission](arsenal-submission.md) — project description and demo material.
+## Guides that open in a browser
 
-## Documentation sources
+GitHub shows these as code. Clone the repository and open them from your
+computer: the [user guide](user-guide.html), the
+[overview](explainers/overview.html), the
+[scoring method](explainers/scoring.html) and the
+[commands by task](explainers/commands.html).
 
-`tools/build_overview.py` and `tools/build_scoring_sheet.py` generate the PDFs.
-`assets/` contains committed documentation images. `benchmarks/` contains
-retained measurements. Generated screenshots, local audit reports and private
-assessment exports stay outside the tracked files.
+## For contributors
+
+See [CONTRIBUTING.md](../CONTRIBUTING.md) for code and
+[SECURITY.md](../SECURITY.md) to report a vulnerability. `assets/` holds the
+pictures. `make guide` rebuilds the PDFs from `tools/`.
